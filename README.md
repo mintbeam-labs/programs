@@ -62,11 +62,37 @@ the script builds with `--arch v1` itself.
 | `tests/` | Integration test crate: `src/` holds the harness and instruction builders (our programs, the AMM, the Pyth receiver and Wormhole), `tests/` the scenarios. |
 | `tests/mock_oracle` | Test double only: price accounts shaped like an oracle's, for the mock-price tests. Not in `Anchor.toml`, so `anchor build` and `anchor deploy` never touch it. |
 | `tests/fixtures/` | Throwaway key, local CLI config, dumped third-party binaries, and real Pyth updates and mainnet accounts in `pyth/` (see the READMEs). |
+| `scripts/` | `test.sh` (every test), `deploy-devnet.sh` (devnet deploy, below) and `solana-devnet.yml` (the project-local CLI config it passes with `-C`). |
 | `idls/pm_amm.json` | The pm-AMM's published IDL, used by `declare_program!`. |
 | `vendor/pm-amm`, `vendor/pyth-crosschain` | Third-party source at the commits read (see `vendor/README.md`). |
 
+## Deploy to devnet
+
+```sh
+scripts/deploy-devnet.sh --dry-run   # build, check everything, print the plan, send nothing
+scripts/deploy-devnet.sh             # deploy both programs, then check them on-chain
+```
+
+It deploys exactly `mintbeam_feeds` and `mintbeam_predict`, paid by
+`.keys/devnet-deployer.json`, which is also their upgrade authority. The program ids come from
+`.keys/mintbeam_feeds-keypair.json` and `.keys/mintbeam_predict-keypair.json`, copies of the
+keypairs in `target/deploy/`, so a clean build cannot lose them. `.keys/` is git-ignored.
+
+Before sending anything, the script checks and prints:
+- the RPC's genesis hash, which must be devnet's;
+- each program keypair against the `declare_id!` in the code;
+- that both release binaries are SBPF v1;
+- that the programs the code calls are deployed (pm-AMM, Metaplex, Pyth receiver, Wormhole);
+- that no program id belongs to another upgrade authority;
+- that the payer holds at least the estimate, taken from the cluster's own rent.
+
+After each deploy it compares the on-chain binary's hash with the local build. To rehearse on a
+local fork (surfpool) with a throwaway key, run
+`scripts/deploy-devnet.sh --rehearsal --url http://127.0.0.1:<port> --payer <key>`.
+
 ## Safety
 
-Everything runs locally. Nothing in this repository deploys to, airdrops on or writes to a
-public cluster, and nothing reads `~/.config/solana`. The Hermes API key lives only in
-`.env.pyth` (git-ignored, mode 600); no file in the repository contains it.
+The tests run locally, and nothing reads `~/.config/solana`. Only `scripts/deploy-devnet.sh`
+writes to a public cluster, and only to devnet, when it is run without `--dry-run`. The Hermes
+API key lives only in `.env.pyth` (git-ignored, mode 600); no file in the repository
+contains it.

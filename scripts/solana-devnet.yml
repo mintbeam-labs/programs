@@ -1,0 +1,7 @@
+json_rpc_url: "https://api.devnet.solana.com"
+websocket_url: ""
+# Relative to the repository root: run `solana -C scripts/solana-devnet.yml` from there.
+# The key is git-ignored (.keys/); scripts/deploy-devnet.sh also passes it explicitly.
+keypair_path: ".keys/devnet-deployer.json"
+address_labels: {}
+commitment: "confirmed"
