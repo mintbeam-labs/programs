@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 
 use anchor_lang::prelude::Pubkey;
-use anchor_lang::{pubkey, AccountSerialize};
+use anchor_lang::AccountSerialize;
 use pyth_solana_receiver_sdk::price_update::{PriceFeedMessage, PriceUpdateV2, VerificationLevel};
 use solana_account::Account;
 
@@ -21,10 +21,10 @@ pub const SOL_USD_FEED_ID: &str =
 pub const ETH_USD_FEED_ID: &str =
     "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace";
 
-/// Metaplex Token Metadata, dumped from mainnet into `tests/fixtures/programs`.
-pub const METAPLEX_ID: Pubkey = pubkey!("metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s");
-/// Receives half of the AMM swap fee (`PROTOCOL_DAO` in pm-AMM `swap.rs`).
-pub const AMM_PROTOCOL_DAO: Pubkey = pubkey!("4qXyczAr5DuBVaHUwmZT5Xt6hgQ6RwqBYcFGtrv8QEph");
+/// Metaplex Token Metadata (dumped from mainnet into `tests/fixtures/programs`) and the
+/// AMM's protocol DAO, which receives half of the swap fee: shared with the keeper.
+pub use mintbeam_keeper::instructions::amm::AMM_PROTOCOL_DAO;
+pub use mintbeam_keeper::instructions::METAPLEX_ID;
 
 /// Limits from the oracle decision: 5 s boundary lag, 0.5% confidence.
 pub const FIRST_FEED_LIMITS: FeedLimits = FeedLimits {
@@ -46,11 +46,9 @@ pub fn feed_id(hex: &str) -> [u8; 32] {
     id
 }
 
-/// Zero-padded symbol bytes.
+/// Zero-padded symbol bytes (the keeper's `symbol_bytes`, which bounds the length).
 pub fn symbol(text: &str) -> [u8; SYMBOL_LEN] {
-    let mut bytes = [0u8; SYMBOL_LEN];
-    bytes[..text.len()].copy_from_slice(text.as_bytes());
-    bytes
+    mintbeam_keeper::instructions::feeds::symbol_bytes(text).expect("symbol of at most 16 bytes")
 }
 
 /// `target/deploy/<name>.so`, produced by `anchor build`.

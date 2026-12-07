@@ -1,7 +1,7 @@
 [package]
 name = "mintbeam_keeper"
 version = "0.1.0"
-description = "Mintbeam keeper, read side: fetch a signed Pyth update for a boundary and pre-check it off-chain"
+description = "Mintbeam keeper: sets up feeds and series and runs the rounds (open, post Pyth prices, capture, resolve, close)"
 edition.workspace = true
 rust-version.workspace = true
 publish = false
@@ -16,5 +16,24 @@ byteorder = "1.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 hex = "0.4"
-# Blocking HTTP for the real Hermes client; tests never use it.
+# Blocking HTTP for the real Hermes and Solana RPC clients; tests never use it.
 ureq = "2.12"
+# Instruction builders for our programs, the AMM, the Pyth receiver and Wormhole.
+mintbeam_predict = { path = "../programs/mintbeam_predict", features = ["no-entrypoint"] }
+pyth-solana-receiver-sdk = "=2.0.0"
+solana-instruction = "3.0"
+solana-keypair = "3.1"
+solana-signer = "3.0"
+solana-transaction = "3.0"
+solana-message = "3.0.1"
+solana-hash = "3.1"
+solana-signature = "3.1"
+solana-compute-budget-interface = "3.0"
+spl-associated-token-account-interface = "2.0.0"
+spl-token-interface = "2.0.0"
+solana-system-interface = { version = "3.0", features = ["bincode"] }
+# Transaction wire format and JSON-RPC payloads.
+bincode = "1.3"
+base64 = "0.22"
+# Derives the keeper's per-boundary posting keys from its own key.
+sha2 = "0.10"

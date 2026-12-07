@@ -10,6 +10,7 @@ pub mod boundary_fetch;
 pub mod feed_id;
 pub mod hermes_client;
 pub mod hermes_response;
+pub mod instructions;
 pub mod signed_payload;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
