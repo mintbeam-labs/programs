@@ -1,14 +1,17 @@
-//! Mintbeam keeper, read side only. It never sends transactions.
+//! Mintbeam keeper: sets up the test collateral, the feeds and the series, then runs
+//! the round loop: open rounds ahead with a first deposit, post each boundary's signed
+//! Pyth price, capture, resolve (Void when the price is missing) and close.
 //!
-//! Given a Pyth feed id and a round boundary `T`, [`fetch_boundary_update`] asks
-//! Hermes (through the [`HermesClient`] interface) for the signed update at `T`,
-//! splits the signed payload, and applies the same boundary rule the
-//! `mintbeam_feeds` program applies (`prev_publish_time < T <= publish_time`, lag
-//! and confidence limits), so a bad update fails here instead of on-chain.
+//! Every decision is a pure function of chain state and the chain clock
+//! ([`round_planner`], [`setup`]); the cluster and Hermes sit behind interfaces this
+//! crate owns ([`chain::SolanaRpc`], [`HermesClient`]) with named fakes for tests.
+//! [`fetch_boundary_update`] applies the `mintbeam_feeds` boundary rule before posting,
+//! so a bad update fails here instead of on chain.
 
 pub mod action_log;
 pub mod boundary_fetch;
 pub mod chain;
+pub mod cli_args;
 pub mod cluster_guard;
 pub mod config;
 pub mod deployment_file;
@@ -17,6 +20,8 @@ pub mod hermes_client;
 pub mod hermes_response;
 pub mod hermes_throttle;
 pub mod instructions;
+pub mod keeper_session;
+pub mod keypair_file;
 pub mod posting_keys;
 pub mod pyth_posting;
 pub mod round_executor;

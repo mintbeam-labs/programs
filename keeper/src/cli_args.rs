@@ -1,0 +1,187 @@
+//! Command line of `mintbeam-keeper`. Cluster and key are always explicit: there is
+//! no default URL and no default keypair path.
+
+use std::path::PathBuf;
+
+use crate::config::{parse_series_spec, SeriesSpec, DEFAULT_SERIES};
+
+/// What to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Setup,
+    Run,
+}
+
+/// Parsed arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeeperArgs {
+    pub command: Command,
+    pub url: String,
+    pub keypair: PathBuf,
+    pub series: Vec<SeriesSpec>,
+    pub rehearsal: bool,
+    /// Where `setup` writes the public addresses.
+    pub deployments: Option<PathBuf>,
+    pub windows_ahead: u32,
+    /// First deposit per market, in collateral base units (6 decimals).
+    pub seed_amount: u64,
+    /// Stop `run` after this many seconds of chain time.
+    pub run_secs: Option<i64>,
+}
+
+/// Usage text for errors and `--help`.
+pub const USAGE: &str = "usage: mintbeam-keeper <setup|run> --url <rpc> --keypair <file> \
+[--series SYMBOL:WINDOW_SECS]... [--rehearsal] [--deployments <file>] \
+[--windows-ahead N] [--seed <base units>] [--run-secs N]";
+
+const DEFAULT_WINDOWS_AHEAD: u32 = 2;
+/// 100 test-collateral units: small liquidity.
+const DEFAULT_SEED_AMOUNT: u64 = 100_000_000;
+
+/// Example: `parse_args(&["run", "--url", url, "--keypair", path])?.command == Command::Run`.
+pub fn parse_args(args: &[String]) -> Result<KeeperArgs, String> {
+    let (command, rest) = args
+        .split_first()
+        .ok_or_else(|| format!("no command given; {USAGE}"))?;
+    let command = match command.as_str() {
+        "setup" => Command::Setup,
+        "run" => Command::Run,
+        other => {
+            return Err(format!(
+                "unknown command '{other}', expected setup or run; {USAGE}"
+            ))
+        }
+    };
+    let mut parsed = Partial::default();
+    let mut index = 0;
+    while index < rest.len() {
+        index += parsed.take(&rest[index], rest.get(index + 1))?;
+    }
+    parsed.finish(command)
+}
+
+#[derive(Default)]
+struct Partial {
+    url: Option<String>,
+    keypair: Option<PathBuf>,
+    series: Vec<SeriesSpec>,
+    rehearsal: bool,
+    deployments: Option<PathBuf>,
+    windows_ahead: Option<u32>,
+    seed_amount: Option<u64>,
+    run_secs: Option<i64>,
+}
+
+impl Partial {
+    /// Consume one flag (and its value); returns how many arguments it used.
+    fn take(&mut self, flag: &str, value: Option<&String>) -> Result<usize, String> {
+        if flag == "--rehearsal" {
+            self.rehearsal = true;
+            return Ok(1);
+        }
+        let value = value.ok_or_else(|| format!("flag '{flag}' needs a value; {USAGE}"))?;
+        match flag {
+            "--url" => self.url = Some(value.clone()),
+            "--keypair" => self.keypair = Some(PathBuf::from(value)),
+            "--series" => self.series.push(parse_series_spec(value)?),
+            "--deployments" => self.deployments = Some(PathBuf::from(value)),
+            "--windows-ahead" => self.windows_ahead = Some(number(flag, value)?),
+            "--seed" => self.seed_amount = Some(number(flag, value)?),
+            "--run-secs" => self.run_secs = Some(number(flag, value)?),
+            _ => return Err(format!("unknown flag '{flag}'; {USAGE}")),
+        }
+        Ok(2)
+    }
+
+    fn finish(self, command: Command) -> Result<KeeperArgs, String> {
+        let url = self
+            .url
+            .ok_or_else(|| format!("--url is required; {USAGE}"))?;
+        let keypair = self
+            .keypair
+            .ok_or_else(|| format!("--keypair is required; {USAGE}"))?;
+        let series = match self.series.is_empty() {
+            true => vec![parse_series_spec(DEFAULT_SERIES)?],
+            false => self.series,
+        };
+        Ok(KeeperArgs {
+            command,
+            url,
+            keypair,
+            series,
+            rehearsal: self.rehearsal,
+            deployments: self.deployments,
+            windows_ahead: self.windows_ahead.unwrap_or(DEFAULT_WINDOWS_AHEAD),
+            seed_amount: self.seed_amount.unwrap_or(DEFAULT_SEED_AMOUNT),
+            run_secs: self.run_secs,
+        })
+    }
+}
+
+fn number<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String> {
+    value
+        .parse()
+        .map_err(|_| format!("flag '{flag}' got '{value}', expected a non-negative whole number"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(text: &str) -> Vec<String> {
+        text.split_whitespace().map(String::from).collect()
+    }
+
+    #[test]
+    fn defaults_are_btc_five_minutes_two_ahead() {
+        let parsed = parse_args(&args("run --url http://127.0.0.1:8899 --keypair k.json")).unwrap();
+        assert_eq!(parsed.command, Command::Run);
+        assert_eq!(
+            (parsed.series[0].asset.symbol, parsed.series[0].window_secs),
+            ("BTC/USD", 300)
+        );
+        assert_eq!(
+            (parsed.windows_ahead, parsed.seed_amount, parsed.rehearsal),
+            (2, 100_000_000, false)
+        );
+    }
+
+    #[test]
+    fn url_and_keypair_are_required() {
+        assert!(parse_args(&args("run --keypair k.json"))
+            .unwrap_err()
+            .contains("--url is required"));
+        assert!(parse_args(&args("setup --url u"))
+            .unwrap_err()
+            .contains("--keypair is required"));
+    }
+
+    #[test]
+    fn bad_input_names_the_offending_value() {
+        assert!(parse_args(&args("deploy"))
+            .unwrap_err()
+            .contains("unknown command 'deploy'"));
+        let error = parse_args(&args("run --url u --keypair k --windows-ahead two")).unwrap_err();
+        assert!(error.contains("'two'"), "{error}");
+        assert!(parse_args(&args("run --url"))
+            .unwrap_err()
+            .contains("needs a value"));
+    }
+
+    #[test]
+    fn every_flag_is_read() {
+        let text = "setup --url u --keypair k --series ETH/USD:900 --rehearsal --deployments d.json --windows-ahead 1 --seed 5 --run-secs 60";
+        let parsed = parse_args(&args(text)).unwrap();
+        assert_eq!(parsed.series[0].window_secs, 900);
+        assert_eq!(parsed.deployments, Some(PathBuf::from("d.json")));
+        assert_eq!(
+            (
+                parsed.windows_ahead,
+                parsed.seed_amount,
+                parsed.run_secs,
+                parsed.rehearsal
+            ),
+            (1, 5, Some(60), true)
+        );
+    }
+}

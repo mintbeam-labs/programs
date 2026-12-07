@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
+[[bin]]
+name = "mintbeam-keeper"
+path = "src/main.rs"
+
 [dependencies]
 # The on-chain boundary rule itself, so the keeper can never disagree with the program.
 mintbeam_feeds = { path = "../programs/mintbeam_feeds", features = ["no-entrypoint"] }
