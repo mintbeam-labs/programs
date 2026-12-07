@@ -161,7 +161,7 @@ impl Default for TestEnv {
 
 /// Our two programs, the test double and the two deployed third-party binaries dumped
 /// read-only from public clusters. `mintbeam_predict` is the release build
-/// (`anchor build --arch v1`, `target/deploy`). The feeds program is the TEST build
+/// (`anchor build --arch v3`, `target/deploy`). The feeds program is the TEST build
 /// with the `mock-oracle` feature and the mock oracle is a test-only build, both in
 /// `target/test-sbf`; the release feeds build refuses mock sources (see
 /// `tests/release_build.rs`).
@@ -193,16 +193,16 @@ fn load_program(svm: &mut LiteSVM, program_id: Pubkey, path: PathBuf) {
         .unwrap_or_else(|e| panic!("load {}: {e:?}", path.display()));
 }
 
-/// Anchor 1.2.1 builds SBPF v3 by default; v3 is not active on devnet or mainnet
-/// (feature BUwGLeF3… absent on 2026-12-06) and LiteSVM refuses it with a bare
-/// `InvalidAccountData`. Name the cause instead.
+/// The current v3 gate (5cC3foj77…) is active on both clusters, checked with Agave
+/// 4.5 on 2026-12-07. Older CLIs knew a superseded gate and misreported support.
+/// Existing v0 fixtures remain executable; only new deployments require v3.
 fn check_sbpf_version(path: &std::path::Path, elf: &[u8]) {
     let flags = elf
         .get(ELF64_FLAGS_OFFSET..ELF64_FLAGS_OFFSET + 4)
         .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    if flags.is_some_and(|version| version > MAX_DEPLOYABLE_SBPF) {
+    if !flags.is_some_and(|version| version <= MAX_DEPLOYABLE_SBPF) {
         panic!(
-            "{}: SBPF version {:?}, expected <= v{MAX_DEPLOYABLE_SBPF}; rebuild with `anchor build --arch v1`",
+            "{}: SBPF version {:?}, expected <= v{MAX_DEPLOYABLE_SBPF}; rebuild with `./scripts/test.sh`",
             path.display(),
             flags
         );
@@ -211,8 +211,8 @@ fn check_sbpf_version(path: &std::path::Path, elf: &[u8]) {
 
 /// `e_flags` of an ELF64 header, where SBF records its SBPF version.
 const ELF64_FLAGS_OFFSET: usize = 0x30;
-/// Highest SBPF version active on devnet and mainnet (v1, feature JE86Wk…).
-const MAX_DEPLOYABLE_SBPF: u32 = 1;
+/// Highest SBPF version active on devnet and mainnet (v3, feature 5cC3foj77…).
+const MAX_DEPLOYABLE_SBPF: u32 = 3;
 
 fn report_of(meta: litesvm::types::TransactionMetadata, wire_bytes: usize) -> TxReport {
     TxReport {
@@ -247,9 +247,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "rebuild with `anchor build --arch v1`")]
-    fn sbpf_v3_binaries_are_refused_with_the_fix() {
+    fn sbpf_v3_binaries_are_accepted() {
         check_sbpf_version(std::path::Path::new("v3.so"), &elf_with_sbpf(3));
+    }
+
+    #[test]
+    #[should_panic(expected = "rebuild with `./scripts/test.sh`")]
+    fn sbpf_v4_binaries_are_refused_with_the_fix() {
+        check_sbpf_version(std::path::Path::new("v4.so"), &elf_with_sbpf(4));
+    }
+
+    #[test]
+    #[should_panic(expected = "SBPF version None, expected <= v3")]
+    fn truncated_headers_are_refused() {
+        check_sbpf_version(std::path::Path::new("truncated.so"), &[0; 12]);
     }
 
     #[test]

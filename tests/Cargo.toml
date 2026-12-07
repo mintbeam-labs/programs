@@ -3,7 +3,7 @@ name = "mintbeam_integration_tests"
 version = "0.1.0"
 description = "In-process (LiteSVM) integration tests: Mintbeam programs + the deployed pm-AMM and Metaplex binaries"
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.97.1"
 publish = false
 
 [lib]
@@ -17,15 +17,15 @@ mock_oracle = { path = "mock_oracle", features = ["no-entrypoint"] }
 # Hermes response parsing and payload splitting: the keeper's read side, reused.
 mintbeam_keeper = { path = "../keeper" }
 pyth-solana-receiver-sdk = "=2.0.0"
-litesvm = "0.10.0"
-litesvm-token = "0.10.0"
-solana-account = "3.2.0"
+litesvm = "0.18.3"
+litesvm-token = "0.18.3"
+solana-account = "4.7.0"
 solana-clock = "3.0"
 solana-instruction = "3.0"
 solana-keypair = "3.1"
-solana-message = "3.0.1"
+solana-message = "4.6.0"
 solana-signer = "3.0"
-solana-transaction = "3.0"
+solana-transaction = "4.3.0"
 solana-compute-budget-interface = "3.0"
 spl-associated-token-account-interface = "2.0.0"
 spl-token-interface = "2.0.0"
