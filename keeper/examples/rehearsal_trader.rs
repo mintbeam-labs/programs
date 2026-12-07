@@ -18,7 +18,8 @@ use mintbeam_keeper::instructions::predict::{
     amm_market_addresses, round_address, AmmMarketAddresses,
 };
 use mintbeam_keeper::instructions::token::{
-    create_token_account_ix, mint_to_ix, token_account_address, token_amount, transfer_ix,
+    compute_limit_ix, create_token_account_ix, mint_to_ix, token_account_address, token_amount,
+    transfer_ix,
 };
 use mintbeam_keeper::keeper_session::series_context;
 use mintbeam_keeper::keypair_file::load_keypair;
@@ -31,6 +32,8 @@ use solana_signer::Signer;
 const TRADER_LAMPORTS: u64 = 50_000_000;
 const TRADER_COLLATERAL: u64 = 10_000_000;
 const TRADE_AMOUNT: u64 = 1_000_000;
+/// A pm-AMM swap or claim needs more than the default 200,000 compute units (fork, 2026-12-07).
+const TRADE_UNITS: u32 = 600_000;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -145,7 +148,7 @@ fn buy(
         report(
             if side == 0 { "buy_yes" } else { "buy_no" },
             side,
-            sender.send(&[trade], &[&who], &[]),
+            sender.send(&[compute_limit_ix(TRADE_UNITS), trade], &[&who], &[]),
         )?;
     }
     Ok(())
@@ -177,12 +180,10 @@ fn claim(
             "claim",
             side,
             own_sender.send(
-                &[claim_winnings_ix(
-                    &accounts,
-                    amm,
-                    &ctx.facts.collateral_mint,
-                    amount,
-                )],
+                &[
+                    compute_limit_ix(TRADE_UNITS),
+                    claim_winnings_ix(&accounts, amm, &ctx.facts.collateral_mint, amount),
+                ],
                 &[],
                 &[],
             ),
