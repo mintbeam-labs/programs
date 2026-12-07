@@ -17,17 +17,22 @@ class FakeToolchain:
         self.root = root
         self.bin = root / "bin"
         self.bin.mkdir()
-        for name in ("solana", "anchor", "cargo-build-sbf"):
+        versions: dict[str, str] = {
+            "solana": "solana-cli 4.5.0-rc.1 (src:fake)",
+            "anchor": "anchor-cli 1.2.2",
+            "cargo-build-sbf": "cargo-build-sbf 4.6.0\\nDefault platform-tools: v1.58",
+        }
+        for name, version in versions.items():
             executable = self.bin / name
-            executable.write_text("#!/bin/sh\nprintf 'Default platform-tools: v1.58\\n'\n")
+            executable.write_text(f"#!/bin/sh\nprintf '{version}\\n'\n")
             executable.chmod(0o755)
 
-    def run(self, command: str) -> subprocess.CompletedProcess[str]:
+    def run(self, command: str, shell: str = "sh") -> subprocess.CompletedProcess[str]:
         prefix = f". {shlex.quote(str(PIN_SCRIPT))}; "
         prefix += f"SOLANA_BIN={shlex.quote(str(self.bin))}; SBF_BIN=$SOLANA_BIN; "
         prefix += 'ANCHOR="$SOLANA_BIN/anchor"; '
         return subprocess.run(
-            ["sh", "-c", prefix + command], cwd=ROOT, text=True, capture_output=True
+            [shell, "-c", prefix + command], cwd=ROOT, text=True, capture_output=True
         )
 
 
@@ -40,9 +45,29 @@ class ToolchainTests(unittest.TestCase):
     def test_installed_tools_are_accepted(self) -> None:
         result = self.fake.run("require_pinned_tools; check_pins")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_wrong_executable_at_pinned_path_is_rejected(self) -> None:
+        (self.fake.bin / "anchor").write_text(
+            "#!/bin/sh\nprintf 'anchor-cli 9.9.9\\n'\n"
+        )
+        result = self.fake.run("check_pins")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "reports 'anchor-cli 9.9.9', expected 'anchor-cli 1.2.2'", result.stderr
+        )
+
+    def test_version_suffix_is_accepted_when_sourced_by_zsh(self) -> None:
+        if not pathlib.Path("/bin/zsh").exists():
+            self.skipTest("zsh is not installed")
+        result = self.fake.run("require_pinned_tools; check_pins", "/bin/zsh")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_versions_name_the_install_source(self) -> None:
-        for name, source in (("solana", "anza-xyz/agave"), ("anchor", "otter-sec/anchor")):
+        for name, source in (
+            ("solana", "anza-xyz/agave"),
+            ("anchor", "otter-sec/anchor"),
+        ):
             with self.subTest(tool=name):
                 executable = self.fake.bin / name
                 executable.chmod(0o644)

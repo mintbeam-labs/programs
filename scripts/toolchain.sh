@@ -47,12 +47,25 @@ require_pinned_tools() {
 # rust-toolchain.toml, the anchor-lang pin and the builder's platform-tools default
 # must agree with this file. Anchor also receives --tools-version explicitly.
 check_pins() {
+    check_tool_version "$SOLANA_BIN/solana" "solana-cli $SOLANA_VERSION"
+    check_tool_version "$SBF_BIN/cargo-build-sbf" "cargo-build-sbf $CARGO_BUILD_SBF_VERSION"
+    check_tool_version "$ANCHOR" "anchor-cli $ANCHOR_VERSION"
     "$SBF_BIN/cargo-build-sbf" --version | grep -q "^Default platform-tools: $PLATFORM_TOOLS_VERSION$" ||
         toolchain_die "cargo-build-sbf $CARGO_BUILD_SBF_VERSION does not default to platform-tools $PLATFORM_TOOLS_VERSION, expected the pair named in scripts/toolchain.sh"
     grep -q "^channel = \"$RUST_VERSION\"$" rust-toolchain.toml ||
         toolchain_die "rust-toolchain.toml does not pin channel \"$RUST_VERSION\", expected it to match scripts/toolchain.sh"
     grep -q "^anchor-lang = { version = \"=$ANCHOR_VERSION\"" Cargo.toml ||
         toolchain_die "Cargo.toml does not pin anchor-lang \"=$ANCHOR_VERSION\", expected it to match scripts/toolchain.sh"
+    grep -q "^anchor-spl = { version = \"=$ANCHOR_VERSION\"" Cargo.toml ||
+        toolchain_die "Cargo.toml does not pin anchor-spl \"=$ANCHOR_VERSION\", expected it to match scripts/toolchain.sh"
+}
+
+# An executable at the expected path can still belong to a different release.
+# Example: `check_tool_version "$ANCHOR" "anchor-cli $ANCHOR_VERSION"`.
+check_tool_version() {
+    actual_version="$("$1" --version | head -n 1)"
+    [ "${actual_version%%" ("*}" = "$2" ] ||
+        toolchain_die "'$1' reports '$actual_version', expected '$2'"
 }
 
 # Example: `. scripts/toolchain.sh && use_pinned_toolchain && "$ANCHOR" build --arch "$SBPF_ARCH"`

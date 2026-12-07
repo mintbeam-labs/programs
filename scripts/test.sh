@@ -34,8 +34,7 @@ build_test_binaries() {
 }
 
 build_release_programs() {
-    # anchor passes its own --tools-version; use_pinned_toolchain checks that the
-    # pinned cargo-build-sbf defaults to $PLATFORM_TOOLS_VERSION.
+    # Anchor's platform-tools default differs from cargo-build-sbf's: pass the pin.
     "$ANCHOR" build --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION"
 }
 
