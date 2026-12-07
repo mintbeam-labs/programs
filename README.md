@@ -26,31 +26,99 @@ the trading, liquidity and redemption. Mintbeam integrates with it; Mintbeam did
 
 It first makes the test-only binaries in `target/test-sbf/` with `cargo build-sbf` (the
 `tests/mock_oracle` test double, and `mintbeam_feeds` with the `mock-oracle` feature). Then it
-makes the release builds of the two programs with `anchor build --arch v1` in
+makes the release builds of the two programs with `anchor build --arch v3` in
 `target/deploy/`, the only binaries a deploy ships. Last, it runs `cargo test --workspace` and
 the feeds unit tests once more without the feature:
 
-- 88 unit tests of the pure logic: boundary rule, confidence, staleness, price comparison,
+- unit tests of the pure logic: boundary rule, confidence, staleness, price comparison,
   window timing, outcome and side mapping, retention and close rules, decoders, and the
   release-only mock refusal;
-- 23 keeper tests, 6 of them on real Hermes responses served by a named fake client;
-- 67 integration tests in an in-process Solana runtime (LiteSVM). They load our programs and
+- keeper tests using named fake HTTP, RPC and clock implementations;
+- integration tests in an in-process Solana runtime (LiteSVM). They load our programs and
   the deployed pm-AMM, Metaplex, Pyth receiver and Wormhole receiver binaries. They run the
   whole round on mock prices and on REAL signed Pyth prices, the negative cases, the Pyth
   verification and tampering cases, the release build, closing rounds and observations, and
   creator-fee withdrawal;
-- 9 self-tests of the test harness.
+- harness, release-artifact and project-toolchain checks.
 
 No test calls the network: real Pyth data comes from files in `tests/fixtures/pyth/`.
 
 Add `-- --nocapture` to also print the compute units, rent and CPI traces as JSON lines.
 
-Requirements: Rust 1.98.0 (`rust-toolchain.toml`), Solana CLI 3.1.x (platform tools v1.52 or
-later) and Anchor CLI 1.2.1. No validator process, network or wallet is needed.
+## Pinned toolchain
 
-**Why not `anchor test`.** Anchor 1.2.1 builds for SBPF v3 by default. SBPF v3 is not active
-on devnet or mainnet, and LiteSVM refuses to load it. `anchor test` has no `--arch` option, so
-the script builds with `--arch v1` itself.
+`scripts/toolchain.sh` is the source of the Solana, builder, platform-tools, Anchor and SBPF
+pins. `rust-toolchain.toml` selects host Rust; `Cargo.toml` pins the matching Anchor crates.
+The scripts check those pins, prepend the project launcher and pinned Solana release to
+`PATH`, and call the versioned Anchor executable. Missing tools fail with their expected
+path, version and installation source. Python 3 runs the script checks.
+
+| Tool | Version |
+|---|---|
+| Solana CLI (Agave) | 4.5.0-rc.1 |
+| cargo-build-sbf | 4.6.0 |
+| platform-tools | v1.58 (SBF Rust 1.95.0) |
+| Anchor CLI / crates | 1.2.2 |
+| Host Rust | 1.100.1 |
+| LiteSVM / litesvm-token | 0.18.3 |
+| Program architecture | SBPF v3 |
+
+Checked on 2026-12-07: [Anza publishes 4.5.0-rc.1 as a normal release](https://github.com/anza-xyz/agave/releases/tag/v4.5.0-rc.1),
+recommended for devnet/testnet and mainnet adoption, and both public RPCs report it.
+That meets the release policy despite the tag suffix; 4.4.2 is the fallback only if that
+release is marked prerelease. The tools were already installed alongside the active tools.
+
+The launcher uses the cached platform compiler directly with `--no-rustup-override` and
+`--skip-tools-install`. This avoids cargo-build-sbf unlinking another worktree's SBF rustup
+alias. It never switches the active Solana release, Anchor version or global Rust default.
+Anchor also gets `--tools-version` explicitly: its default differs from the builder's.
+Install missing releases in the paths printed by the guard; do not use `agave-install init`
+or `avm use` to run this project. A fresh platform cache must be populated from the official
+[Anza platform-tools assets](https://github.com/anza-xyz/platform-tools/releases/tag/v1.58).
+
+**Why SBPF v3.** The current v3 feature `5cC3foj77CWun58pC51ebHFUWavHWKarWyR5UUik7dnC`
+is active on devnet since epoch 1069 and mainnet since epoch 993. Devnet also activated
+`B8JJXCy5amZyWG9r7EnUYLwzXSXTxG7GZ1qZ1qggo83g` (SIMD-0500) at epoch 1224: it refuses
+new v0-v2 deployments. The new builder defaults to v3 and offers v4, but neither cluster
+has a v4 gate. Old CLI versions knew a superseded v3 gate and misreported support.
+The suite loads v3 in LiteSVM and asserts ELF flags of 3 on both release programs;
+existing third-party v0 binaries remain executable. `anchor test` cannot express this
+project's separate mock/release build and isolation checks; use `./scripts/test.sh`.
+
+### Dependency compatibility
+
+The workspace uses current stable releases where they fit Anchor 1 and LiteSVM. The
+following newer packages are deliberately excluded from the upgrade:
+
+- Anchor 2.0.0-rc.4 is a prerelease. Its migration changes account types (`BorshAccount`
+  versus zero-copy `Account`), `Pubkey` to `Address`, handler contexts to mutable references,
+  and account/CPI borrow and serialization behavior. Recheck the Pyth integration, generated
+  pm-AMM bindings, stored account bytes and client IDLs before a separate migration.
+  See the [upstream migration notes](https://docs.rs/crate/anchor-lang/2.0.0-rc.4).
+- LiteSVM 0.18.3 uses Agave 4.3.2 crates and bounds SDK types: account 4.7, clock 3.2,
+  instruction 3.5, keypair 3.1, signer 3.0, message 4.6, transaction 4.3, hash 4.6 and
+  signature 3.5.2. Their newer major/minor lines cannot share its transaction and sysvar
+  types; the hash/signature bounds also force compatible transitive versions. Pyth's
+  broad Solana dependency resolves to solana-program 5.0 rather than 6.0 for that reason.
+- Bincode stays 1.3.3 for the Solana serde wire format. Version 3.0.0 is a placeholder
+  whose library deliberately fails compilation; a separate serialization migration to
+  version 2 or Wincode offers no benefit to this toolchain update.
+- Pyth receiver 2.0.0, pythnet-sdk 3.0.0 and associated-token-account-interface 2.0.0
+  are already current stable releases. Anchor's default `solana-v3` feature remains:
+  Pyth enables that default, so adding the mutually exclusive `solana-v4` feature is invalid.
+
+`cargo outdated --workspace --root-deps-only` was checked against crates.io; its unrestricted
+latest resolution hits the LiteSVM hash bound. With the listed SDK and bincode exclusions,
+it reports no remaining updates. `Cargo.lock` records the complete resolved set.
+
+### Runtime rent
+
+LiteSVM's bundled mainnet feature snapshot uses 5,080 lamports per byte including the
+128-byte overhead, replacing the old 6,960 rate. Read-only RPC on 2026-12-07 returned
+650,240 lamports for an empty mainnet account and 329,600 on devnet (2,575 per byte).
+Lifecycle and refund assertions read runtime balances/minimums; the snapshot test retains
+exact mainnet figures because checking the feature-dependent rate is its purpose.
+LiteSVM's mainnet snapshot is not a full devnet runtime replica.
 
 ## Layout
 
@@ -81,7 +149,7 @@ keypairs in `target/deploy/`, so a clean build cannot lose them. `.keys/` is git
 Before sending anything, the script checks and prints:
 - the RPC's genesis hash, which must be devnet's;
 - each program keypair against the `declare_id!` in the code;
-- that both release binaries are SBPF v1;
+- that both release binaries are SBPF v3;
 - that the programs the code calls are deployed (pm-AMM, Metaplex, Pyth receiver, Wormhole);
 - that no program id belongs to another upgrade authority;
 - that the payer holds at least the estimate, taken from the cluster's own rent.

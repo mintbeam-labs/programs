@@ -13,8 +13,12 @@ Run every test with one command, from the repository root:
 ./scripts/test.sh
 ```
 
-Do not use `anchor test`: the script builds with `anchor build --arch v1`, which `anchor test`
-cannot do (see the README).
+Use `scripts/toolchain.sh` for the project pins: Agave 4.5.0-rc.1, cargo-build-sbf 4.6.0,
+platform-tools v1.58, Anchor 1.2.2, Rust 1.100.1 and SBPF v3. The scripts select them without
+changing global configuration. Do not call the global `anchor test`: the single command
+builds separate mock/release binaries and checks the ELF architecture and mock exclusion.
+Do not bypass `scripts/bin/cargo-build-sbf`: it prevents rustup alias races between builds.
+Pass `--tools-version` explicitly when invoking the pinned Anchor builder manually.
 
 ## Commits
 
