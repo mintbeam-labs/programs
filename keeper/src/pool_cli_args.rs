@@ -33,7 +33,7 @@ pub fn parse_pool_args(args: &[String]) -> Result<PoolCliArgs, String> {
         other => return Err(format!("command={other:?}, expected {POOL_USAGE}")),
     };
     let token = parse_key(args.get(1).ok_or(POOL_USAGE)?)?;
-    let values: BTreeMap<String, String> = parse_options(&args[2..])?;
+    let values: BTreeMap<String, String> = flag_values(&args[2..], &POOL_FLAGS, POOL_USAGE)?;
     finish_pool_args(register, token, values)
 }
 
@@ -58,12 +58,14 @@ fn finish_pool_args(
     })
 }
 
-fn pool_option(values: &BTreeMap<String, String>) -> Result<Vec<(PoolLayout, Pubkey)>, String> {
+/// The `--pool LAYOUT:ADDRESS` hint, if given. Example: `pool_option(&values)?`.
+pub fn pool_option(values: &BTreeMap<String, String>) -> Result<Vec<(PoolLayout, Pubkey)>, String> {
     let candidate = values.get("--pool").map(|s| parse_pool(s)).transpose()?;
     Ok(candidate.into_iter().collect())
 }
 
-fn paired_option(values: &BTreeMap<String, String>) -> Result<Pubkey, String> {
+/// `--paired`, wrapped SOL by default. Example: `paired_option(&values)? == WRAPPED_SOL`.
+pub fn paired_option(values: &BTreeMap<String, String>) -> Result<Pubkey, String> {
     let paired = values
         .get("--paired")
         .map(|s| parse_key(s))
@@ -72,16 +74,22 @@ fn paired_option(values: &BTreeMap<String, String>) -> Result<Pubkey, String> {
     Ok(paired)
 }
 
-fn parse_options(args: &[String]) -> Result<BTreeMap<String, String>, String> {
+/// `--flag value` pairs, each flag one of `allowed` and given once; errors end with `usage`.
+/// Example: `flag_values(&args[2..], &POOL_FLAGS, POOL_USAGE)?.get("--url")`.
+pub fn flag_values(
+    args: &[String],
+    allowed: &[&str],
+    usage: &str,
+) -> Result<BTreeMap<String, String>, String> {
     let mut values = BTreeMap::new();
     for chunk in args.chunks(2) {
         let [flag, value] = chunk else {
             return Err(format!(
-                "option={chunk:?}, expected flag and value; {POOL_USAGE}"
+                "option={chunk:?}, expected flag and value; {usage}"
             ));
         };
-        if !POOL_FLAGS.contains(&flag.as_str()) {
-            return Err(format!("flag={flag}, expected {POOL_USAGE}"));
+        if !allowed.contains(&flag.as_str()) {
+            return Err(format!("flag={flag}, expected {usage}"));
         }
         if values.insert(flag.clone(), value.clone()).is_some() {
             return Err(format!("duplicate {flag}, expected one value"));

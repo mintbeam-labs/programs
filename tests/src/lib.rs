@@ -7,6 +7,7 @@ pub mod amm_client;
 pub mod assertions;
 pub mod dex_fixture;
 pub mod env;
+pub mod fake_dex_rpc;
 pub mod feeds_client;
 pub mod fixtures;
 pub mod predict_client;

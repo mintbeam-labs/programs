@@ -1,7 +1,7 @@
 //! `mintbeam-keeper setup|run`: wiring only. Every decision lives in the library and is
 //! unit tested there. JSON action lines go to stdout; plain progress text to stderr.
 
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use mintbeam_keeper::action_log::{ActionLog, JsonLinesLog};
@@ -11,7 +11,10 @@ use mintbeam_keeper::chain::sender::TransactionSender;
 use mintbeam_keeper::chain::{ChainClock, SolanaRpc, ThreadWaiter};
 use mintbeam_keeper::cli_args::{parse_args, Command, KeeperArgs};
 use mintbeam_keeper::cluster_guard::{check_cluster, ClusterKind};
-use mintbeam_keeper::deployment_file::{deployment_json, write_deployment};
+use mintbeam_keeper::deployment_file::{deployment_json, read_deployment, write_deployment};
+use mintbeam_keeper::dex_cli::{run_read_dex, run_register_dex};
+use mintbeam_keeper::dex_cli_args::{parse_dex_args, DexCommand};
+use mintbeam_keeper::dex_deployment::keep_dex_feeds;
 use mintbeam_keeper::hermes_client::{ApiKey, HttpHermesClient, HERMES_PUBLIC_BASE};
 use mintbeam_keeper::hermes_throttle::PostThrottle;
 use mintbeam_keeper::keeper_session::{plan_limits, series_context};
@@ -35,7 +38,7 @@ fn main() -> ExitCode {
 }
 
 fn keeper_main(raw: &[String]) -> Result<(), String> {
-    if run_pool_cli(raw)? {
+    if run_dex_cli(raw)? || run_pool_cli(raw)? {
         return Ok(());
     }
     let args = parse_args(raw)?;
@@ -53,6 +56,24 @@ fn keeper_main(raw: &[String]) -> Result<(), String> {
         Command::Setup => setup(&args, &rpc, &keeper, &log, cluster, &genesis),
         Command::Run => run(&args, &rpc, &keeper, &log),
     }
+}
+
+/// `register-dex` signs and sends; `read-dex` only simulates. One JSON object on stdout.
+fn run_dex_cli(raw: &[String]) -> Result<bool, String> {
+    let Some(command) = parse_dex_args(raw)? else {
+        return Ok(false);
+    };
+    let output = match command {
+        DexCommand::Register(args) => {
+            let keeper = load_keypair(&args.keypair)?;
+            let rpc = HttpSolanaRpc::new(&args.url);
+            eprintln!("cluster:  {}", endpoint_label(&args.url));
+            run_register_dex(&args, &rpc, &ThreadWaiter, &keeper)?
+        }
+        DexCommand::Read(args) => run_read_dex(&args, &HttpSolanaRpc::new(&args.url))?,
+    };
+    println!("{output}");
+    Ok(true)
 }
 
 fn run_pool_cli(raw: &[String]) -> Result<bool, String> {
@@ -85,18 +106,23 @@ fn setup(
         "rehearsal"
     };
     let content = deployment_json(name, genesis, &targets);
-    match &args.deployments {
-        Some(path) => {
-            write_deployment(path, &content).map(|_| eprintln!("written:  {}", path.display()))
-        }
-        None if cluster == ClusterKind::Devnet => {
-            write_deployment(Path::new("deployments/devnet.json"), &content)
-        }
-        None => {
-            let text = serde_json::to_string_pretty(&content).unwrap_or_default();
-            eprintln!("{text}");
-            Ok(())
-        }
+    let Some(path) = setup_file(args, cluster) else {
+        let text = serde_json::to_string_pretty(&content).unwrap_or_default();
+        eprintln!("{text}");
+        return Ok(());
+    };
+    // A rerun of setup must not drop the DEX feeds `register-dex` recorded.
+    let previous = read_deployment(&path).ok();
+    write_deployment(&path, &keep_dex_feeds(content, previous.as_ref()))
+        .map(|_| eprintln!("written:  {}", path.display()))
+}
+
+/// Where `setup` writes: `--deployments`, else `deployments/devnet.json` on devnet only.
+fn setup_file(args: &KeeperArgs, cluster: ClusterKind) -> Option<PathBuf> {
+    match (&args.deployments, cluster) {
+        (Some(path), _) => Some(path.clone()),
+        (None, ClusterKind::Devnet) => Some(PathBuf::from("deployments/devnet.json")),
+        (None, ClusterKind::Rehearsal) => None,
     }
 }
 

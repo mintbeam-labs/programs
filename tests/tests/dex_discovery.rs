@@ -1,6 +1,6 @@
 use anchor_lang::prelude::*;
 use mintbeam_feeds::{asset_binding::*, pool_source::PoolLayout};
-use mintbeam_integration_tests::dex_fixture::*;
+use mintbeam_integration_tests::{dex_fixture::*, fake_dex_rpc::*};
 use mintbeam_keeper::{
     chain::{fakes::FakeSolanaRpc, ChainAccount},
     pool_addresses::*,
@@ -9,15 +9,6 @@ use mintbeam_keeper::{
     pool_output::pool_json,
     pool_snapshot::fetch_pool,
 };
-
-fn fake_pool_rpc() -> FakeSolanaRpc {
-    let rpc = FakeSolanaRpc::default();
-    for key in DEX_ACCOUNTS {
-        let account = dex_account(key);
-        put_fake_account(&rpc, key, account);
-    }
-    rpc
-}
 
 #[test]
 fn official_pdas_match_real_canonical_pump_accounts() {
@@ -66,17 +57,6 @@ fn discovery_selects_maximum_real_liquidity_and_lists_alternatives() {
     assert_eq!(
         (found.pools[0].pool, found.pools[1].pool),
         (SWAP, alternate)
-    );
-}
-
-fn put_fake_account(rpc: &FakeSolanaRpc, key: Pubkey, account: solana_account::Account) {
-    rpc.put(
-        key,
-        ChainAccount {
-            lamports: account.lamports,
-            owner: account.owner,
-            data: account.data,
-        },
     );
 }
 

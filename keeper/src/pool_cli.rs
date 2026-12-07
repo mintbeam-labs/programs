@@ -119,6 +119,12 @@ fn registration_floor(args: &PoolCliArgs, liquidity: u64) -> Result<u64, String>
     let floor: u64 = floor_text
         .parse()
         .map_err(|_| format!("floor={floor_text}, expected u64 > 0"))?;
+    check_floor(floor, liquidity)
+}
+
+/// A nonzero floor that the pool's real paired liquidity meets now.
+/// Example: `check_floor(1_000_000_000, pool.reserves.liquidity)?`.
+pub fn check_floor(floor: u64, liquidity: u64) -> Result<u64, String> {
     if floor == 0 {
         return Err(format!("floor={floor}, expected > 0"));
     }
@@ -130,7 +136,9 @@ fn registration_floor(args: &PoolCliArgs, liquidity: u64) -> Result<u64, String>
     Ok(floor)
 }
 
-fn registration_accounts(pool: &FoundPool, major: Pubkey) -> DexAccounts {
+/// Registration references of a discovered pool and a registered major feed.
+/// Example: `register_dex_ix(&authority, &registration_accounts(&pool, major), params)`.
+pub fn registration_accounts(pool: &FoundPool, major: Pubkey) -> DexAccounts {
     DexAccounts {
         pool: pool.pool,
         token: pool.token,
@@ -154,7 +162,9 @@ fn unsigned_wire(
     bincode::serialize(&transaction).map_err(|e| e.to_string())
 }
 
-fn check_registration_major(
+/// The program's own major check: a registered Pyth feed bound to the paired mint.
+/// Example: `check_registration_major(rpc, &sol_feed, &wrapped_sol)?`.
+pub fn check_registration_major(
     rpc: &dyn SolanaRpc,
     key: &Pubkey,
     paired: &Pubkey,

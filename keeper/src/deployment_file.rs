@@ -94,10 +94,72 @@ pub fn write_deployment(path: &Path, content: &Value) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("writing {}: {e}", path.display()))
 }
 
+/// A deployments file written by `setup`, as a JSON object.
+///
+/// Example: `read_deployment(Path::new("deployments/devnet.json"))?["keeper"]`.
+pub fn read_deployment(path: &Path) -> Result<Value, String> {
+    let shown = path.display();
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("reading {shown}: {e}, expected a deployments file from setup"))?;
+    parse_deployment(&text, &shown.to_string())
+}
+
+/// The JSON object of a deployments file's text; `shown` names the file in errors.
+///
+/// Example: `parse_deployment(&text, "deployments/devnet.json")?["genesis_hash"]`.
+pub fn parse_deployment(text: &str, shown: &str) -> Result<Value, String> {
+    let content: Value =
+        serde_json::from_str(text).map_err(|e| format!("{shown}: {e}, expected JSON"))?;
+    match content.is_object() {
+        true => Ok(content),
+        false => Err(format!(
+            "{shown} holds {content:.80}, expected a JSON object"
+        )),
+    }
+}
+
+/// Refuse a file written for another cluster than the one the RPC reports.
+///
+/// Example: `check_deployment_genesis(&content, &rpc.genesis_hash()?, path)?`.
+pub fn check_deployment_genesis(content: &Value, genesis: &str, path: &Path) -> Result<(), String> {
+    let recorded = content["genesis_hash"].as_str().unwrap_or_default();
+    match recorded == genesis {
+        true => Ok(()),
+        false => Err(format!(
+            "{} records genesis '{recorded}', the RPC reports '{genesis}', expected the same cluster",
+            path.display()
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use anchor_lang::prelude::Pubkey;
+
+    #[test]
+    fn a_file_for_another_cluster_is_refused() {
+        let content = json!({"genesis_hash": "devnet-hash"});
+        let path = Path::new("deployments/devnet.json");
+        assert!(check_deployment_genesis(&content, "devnet-hash", path).is_ok());
+        let error = check_deployment_genesis(&content, "fork-hash", path).unwrap_err();
+        assert!(
+            error.contains("'devnet-hash'") && error.contains("'fork-hash'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn only_a_json_object_is_a_deployments_file() {
+        let content = parse_deployment(r#"{"cluster": "devnet"}"#, "d.json").unwrap();
+        assert_eq!(content["cluster"], "devnet");
+        assert!(parse_deployment("[1]", "d.json")
+            .unwrap_err()
+            .contains("expected a JSON object"));
+        assert!(parse_deployment("{", "d.json")
+            .unwrap_err()
+            .contains("d.json"));
+    }
 
     use crate::config::parse_series_spec;
     use crate::setup::setup_targets;
