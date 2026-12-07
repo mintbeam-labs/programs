@@ -1,9 +1,11 @@
 [workspace]
 members = [
-    "programs/mock_oracle",
     "programs/mintbeam_feeds",
     "programs/mintbeam_predict",
     "tests",
+    # Test double only. It lives under tests/ so that Anchor (whose programs are the
+    # two listed in Anchor.toml) never builds or deploys it.
+    "tests/mock_oracle",
     "keeper",
 ]
 # Third-party sources cloned for reading only; they keep their own workspace.

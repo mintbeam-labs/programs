@@ -13,7 +13,7 @@ Everything here is local test material. None of it is a real secret or real mone
 | `pyth/` | REAL signed Pyth updates from Hermes (BTC/USD for one 5-minute window, SOL/USD and ETH/USD for one boundary) and three mainnet accounts the receiver reads. Public data; see `pyth/README.md`. | Fetched and dumped read-only on 2026-12-06. |
 
 Price data in the tests comes in two kinds:
-- **FIXTURE** prices: the round tests use the `mock_oracle` program, a test double, and the
+- **FIXTURE** prices: the round tests use the `tests/mock_oracle` program, a test double, and the
   edge-case Pyth tests (`pyth_fixture.rs`) write hand-built `PriceUpdateV2` accounts straight
   into the in-process chain. Neither carries a signature.
 - **REAL** prices: `pyth_real_receiver.rs`, `pyth_real_round.rs` and `release_build.rs` post

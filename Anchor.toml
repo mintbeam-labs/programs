@@ -6,10 +6,14 @@ skip_local_validator = true
 resolution = true
 skip-lint = false
 
+# The only programs Anchor builds and deploys. The test double `tests/mock_oracle` is
+# built by scripts/test.sh into target/test-sbf/, never into target/deploy/.
+[workspace]
+members = ["programs/mintbeam_feeds", "programs/mintbeam_predict"]
+
 [programs.localnet]
 mintbeam_feeds = "4NhZzw5WCuyMVzAijr2o8B3j4zPMQeKG6Ywx8C2vHYjS"
 mintbeam_predict = "5Rj6PgTxzMTmLvB6ES4Q89TUsJXCi6WX1zLys82td7bj"
-mock_oracle = "DYGJP3EVWVxWyDAmvGQ3fmHgTBaAuCzqYPtDZJJzX6jG"
 
 [provider]
 cluster = "localnet"

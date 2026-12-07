@@ -25,7 +25,7 @@ mock-oracle = ["dep:mock_oracle"]
 [dependencies]
 anchor-lang = { workspace = true }
 # Test-double oracle, read through the same decoder interface as the real one.
-mock_oracle = { path = "../mock_oracle", features = ["no-entrypoint"], optional = true }
+mock_oracle = { path = "../../tests/mock_oracle", features = ["no-entrypoint"], optional = true }
 # Pyth Core pull receiver types. Builds for SBF with anchor-lang 1.2.1 (checked
 # 2026-12-06); it pulls solana-program 6.0.0 next to Anchor's 3.x crates.
 pyth-solana-receiver-sdk = "=2.0.0"

@@ -60,8 +60,9 @@ pub fn deployed_program_path(name: &str) -> PathBuf {
         .join(format!("{name}.so"))
 }
 
-/// `target/test-sbf/<name>.so`: a build with the test-only `mock-oracle` feature,
-/// copied aside by `scripts/test.sh` before the release build overwrites `target/deploy`.
+/// `target/test-sbf/<name>.so`: test-only builds made by `scripts/test.sh` (the feeds
+/// program with the `mock-oracle` feature, and the mock oracle itself). Nothing here
+/// is ever deployed; `target/deploy` holds only the release builds of the two programs.
 ///
 /// Example: `test_build_program_path("mintbeam_feeds")`.
 pub fn test_build_program_path(name: &str) -> PathBuf {

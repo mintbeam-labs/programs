@@ -13,7 +13,7 @@ path = "src/lib.rs"
 anchor-lang = { workspace = true }
 mintbeam_feeds = { path = "../programs/mintbeam_feeds", features = ["no-entrypoint", "mock-oracle"] }
 mintbeam_predict = { path = "../programs/mintbeam_predict", features = ["no-entrypoint"] }
-mock_oracle = { path = "../programs/mock_oracle", features = ["no-entrypoint"] }
+mock_oracle = { path = "mock_oracle", features = ["no-entrypoint"] }
 # Hermes response parsing and payload splitting: the keeper's read side, reused.
 mintbeam_keeper = { path = "../keeper" }
 pyth-solana-receiver-sdk = "=2.0.0"

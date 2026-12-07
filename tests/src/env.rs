@@ -159,10 +159,12 @@ impl Default for TestEnv {
     }
 }
 
-/// Our three programs (built by `anchor build --arch v1`) and the two deployed
-/// third-party binaries dumped read-only from public clusters. The feeds program is
-/// the TEST build with the `mock-oracle` feature; the release build refuses mock
-/// sources (see `tests/release_build.rs`).
+/// Our two programs, the test double and the two deployed third-party binaries dumped
+/// read-only from public clusters. `mintbeam_predict` is the release build
+/// (`anchor build --arch v1`, `target/deploy`). The feeds program is the TEST build
+/// with the `mock-oracle` feature and the mock oracle is a test-only build, both in
+/// `target/test-sbf`; the release feeds build refuses mock sources (see
+/// `tests/release_build.rs`).
 fn program_binaries() -> [(Pubkey, PathBuf); 5] {
     [
         (
@@ -173,7 +175,7 @@ fn program_binaries() -> [(Pubkey, PathBuf); 5] {
             mintbeam_predict::ID,
             deployed_program_path("mintbeam_predict"),
         ),
-        (mock_oracle::ID, deployed_program_path("mock_oracle")),
+        (mock_oracle::ID, test_build_program_path("mock_oracle")),
         (mintbeam_predict::pm_amm::ID, fixture_program_path("pm_amm")),
         (METAPLEX_ID, fixture_program_path("mpl_token_metadata")),
     ]

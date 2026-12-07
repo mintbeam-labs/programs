@@ -8,8 +8,9 @@ Solana programs for Mintbeam's 5-minute Up/Down rounds:
   **PREDICT pm-AMM** by CPI. After a retention period it closes finished rounds and their
   observations, returning the rent to whoever paid it, and its admin withdraws the market
   creator's fee share to a destination fixed on the series;
-- `mock_oracle` is a test double that stands in for an oracle. `mintbeam_feeds` can read it
-  only when built with the test-only `mock-oracle` feature, which is off by default;
+- `tests/mock_oracle` is a test double that stands in for an oracle, kept out of `programs/`
+  and out of `Anchor.toml` so it is never deployed. `mintbeam_feeds` can read it only when
+  built with the test-only `mock-oracle` feature, which is off by default;
 - `keeper/` (`mintbeam_keeper`) is the keeper's read side: it fetches the signed Pyth update for
   a boundary from Hermes and pre-checks it with the program's own boundary rule. It sends no
   transactions.
@@ -23,9 +24,11 @@ the trading, liquidity and redemption. Mintbeam integrates with it; Mintbeam did
 ./scripts/test.sh
 ```
 
-It builds `mintbeam_feeds` twice (a test build with the `mock-oracle` feature, copied to
-`target/test-sbf/`, then the release build of all three programs with `anchor build --arch v1`),
-then runs `cargo test --workspace` and the feeds unit tests once more without the feature:
+It first makes the test-only binaries in `target/test-sbf/` with `cargo build-sbf` (the
+`tests/mock_oracle` test double, and `mintbeam_feeds` with the `mock-oracle` feature). Then it
+makes the release builds of the two programs with `anchor build --arch v1` in
+`target/deploy/`, the only binaries a deploy ships. Last, it runs `cargo test --workspace` and
+the feeds unit tests once more without the feature:
 
 - 88 unit tests of the pure logic: boundary rule, confidence, staleness, price comparison,
   window timing, outcome and side mapping, retention and close rules, decoders, and the
@@ -55,9 +58,9 @@ the script builds with `--arch v1` itself.
 |---|---|
 | `programs/mintbeam_feeds` | Feed registry, `QuoteDecoder` trait, Pyth pull decoder (and the mock decoder behind `mock-oracle`), boundary rule. |
 | `programs/mintbeam_predict` | Series, rounds, AMM adapter (`amm_adapter.rs`), outcome rules, `close_round`, `withdraw_creator_fees`, events (`events.rs`). |
-| `programs/mock_oracle` | Test double only. |
 | `keeper/` | Keeper read side: `HermesClient` interface and its HTTP implementation, payload splitting, boundary pre-check. `examples/fetch_boundary.rs` is a manual live check (needs `PYTH_API_KEY`; never run by the tests). |
 | `tests/` | Integration test crate: `src/` holds the harness and instruction builders (our programs, the AMM, the Pyth receiver and Wormhole), `tests/` the scenarios. |
+| `tests/mock_oracle` | Test double only: price accounts shaped like an oracle's, for the mock-price tests. Not in `Anchor.toml`, so `anchor build` and `anchor deploy` never touch it. |
 | `tests/fixtures/` | Throwaway key, local CLI config, dumped third-party binaries, and real Pyth updates and mainnet accounts in `pyth/` (see the READMEs). |
 | `idls/pm_amm.json` | The pm-AMM's published IDL, used by `declare_program!`. |
 | `vendor/pm-amm`, `vendor/pyth-crosschain` | Third-party source at the commits read (see `vendor/README.md`). |
