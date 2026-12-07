@@ -1,0 +1,6 @@
+json_rpc_url: "http://127.0.0.1:8899"
+websocket_url: ""
+# Relative to the repository root: run `solana -C` from there.
+keypair_path: "tests/fixtures/keys/local-test-payer.json"
+address_labels: {}
+commitment: "confirmed"

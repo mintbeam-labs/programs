@@ -1,0 +1,34 @@
+[package]
+name = "mintbeam_feeds"
+version = "0.1.0"
+description = "Mintbeam Feeds: registry of price feeds, validated price reads and boundary observations"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "mintbeam_feeds"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+# TEST ONLY. Compiles in the mock oracle decoder. Off by default so a release build
+# cannot accept mock prices; `scripts/test.sh` enables it for the test binary only.
+mock-oracle = ["dep:mock_oracle"]
+
+[dependencies]
+anchor-lang = { workspace = true }
+# Test-double oracle, read through the same decoder interface as the real one.
+mock_oracle = { path = "../mock_oracle", features = ["no-entrypoint"], optional = true }
+# Pyth Core pull receiver types. Builds for SBF with anchor-lang 1.2.1 (checked
+# 2026-12-06); it pulls solana-program 6.0.0 next to Anchor's 3.x crates.
+pyth-solana-receiver-sdk = "=2.0.0"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

@@ -1,0 +1,5 @@
+[toolchain]
+# Host toolchain for tests and IDL builds. SBF builds use Solana platform-tools.
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

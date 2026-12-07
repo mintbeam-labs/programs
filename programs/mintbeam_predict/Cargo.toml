@@ -1,0 +1,28 @@
+[package]
+name = "mintbeam_predict"
+version = "0.1.0"
+description = "Mintbeam Predict: Up/Down round windows resolved from Mintbeam observations on the PREDICT pm-AMM (third party)"
+edition.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "mintbeam_predict"
+
+[features]
+default = []
+cpi = ["no-entrypoint"]
+no-entrypoint = []
+no-log-ix-name = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build", "mintbeam_feeds/idl-build"]
+anchor-debug = []
+custom-heap = []
+custom-panic = []
+
+[dependencies]
+anchor-lang = { workspace = true }
+anchor-spl = { workspace = true }
+mintbeam_feeds = { path = "../mintbeam_feeds", features = ["cpi"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("solana"))'] }

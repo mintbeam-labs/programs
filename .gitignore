@@ -1,0 +1,17 @@
+# Secrets: never commit
+.env
+.env.*
+!.env.example
+
+# Build output
+target/
+.anchor/
+test-ledger/
+node_modules/
+
+# Third-party source cloned for reading only; upstream and commits are in vendor/README.md
+vendor/*/
+
+# OS and editor noise
+.DS_Store
+*.log

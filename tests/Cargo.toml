@@ -1,0 +1,41 @@
+[package]
+name = "mintbeam_integration_tests"
+version = "0.1.0"
+description = "In-process (LiteSVM) integration tests: Mintbeam programs + the deployed pm-AMM and Metaplex binaries"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+anchor-lang = { workspace = true }
+mintbeam_feeds = { path = "../programs/mintbeam_feeds", features = ["no-entrypoint", "mock-oracle"] }
+mintbeam_predict = { path = "../programs/mintbeam_predict", features = ["no-entrypoint"] }
+mock_oracle = { path = "../programs/mock_oracle", features = ["no-entrypoint"] }
+# Hermes response parsing and payload splitting: the keeper's read side, reused.
+mintbeam_keeper = { path = "../keeper" }
+pyth-solana-receiver-sdk = "=2.0.0"
+litesvm = "0.10.0"
+litesvm-token = "0.10.0"
+solana-account = "3.2.0"
+solana-clock = "3.0"
+solana-instruction = "3.0"
+solana-keypair = "3.1"
+solana-message = "3.0.1"
+solana-signer = "3.0"
+solana-transaction = "3.0"
+solana-compute-budget-interface = "3.0"
+spl-associated-token-account-interface = "2.0.0"
+spl-token-interface = "2.0.0"
+solana-system-interface = { version = "3.0", features = ["bincode"] }
+# Mainnet account dumps (`solana account --output json`) and wire sizes.
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+base64 = "0.22"
+bincode = "1.3"
+
+[dev-dependencies]
+# Recomputes Anchor instruction discriminators in a unit test.
+sha2 = "0.10"

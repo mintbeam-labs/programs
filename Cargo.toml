@@ -1,0 +1,30 @@
+[workspace]
+members = [
+    "programs/mock_oracle",
+    "programs/mintbeam_feeds",
+    "programs/mintbeam_predict",
+    "tests",
+    "keeper",
+]
+# Third-party sources cloned for reading only; they keep their own workspace.
+exclude = ["vendor"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.89.0"
+
+[workspace.dependencies]
+# Pinned to the installed anchor-cli (1.2.1); `1.2.1` alone would resolve to 1.2.2.
+anchor-lang = { version = "=1.2.1", features = ["init-if-needed"] }
+anchor-spl = { version = "=1.2.1" }
+
+[profile.release]
+overflow-checks = true
+lto = "fat"
+codegen-units = 1
+
+[profile.release.build-override]
+opt-level = 3
+incremental = false
+codegen-units = 1

@@ -1,0 +1,24 @@
+skip_local_validator = true
+
+[toolchain]
+
+[features]
+resolution = true
+skip-lint = false
+
+[programs.localnet]
+mintbeam_feeds = "4NhZzw5WCuyMVzAijr2o8B3j4zPMQeKG6Ywx8C2vHYjS"
+mintbeam_predict = "5Rj6PgTxzMTmLvB6ES4Q89TUsJXCi6WX1zLys82td7bj"
+mock_oracle = "DYGJP3EVWVxWyDAmvGQ3fmHgTBaAuCzqYPtDZJJzX6jG"
+
+[provider]
+cluster = "localnet"
+# Throwaway key generated for local tests only. Never point this at a real wallet.
+wallet = "tests/fixtures/keys/local-test-payer.json"
+
+[scripts]
+# Tests run in-process on LiteSVM (no validator, no network), against our
+# freshly built programs plus the dumped pm-AMM and Metaplex binaries.
+test = "cargo test --workspace"
+
+[hooks]
