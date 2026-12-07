@@ -61,9 +61,10 @@ pub struct HttpHermesClient {
 impl HttpHermesClient {
     /// Example: `HttpHermesClient::new(HERMES_PUBLIC_BASE, ApiKey::new(key))`.
     pub fn new(base_url: &str, api_key: ApiKey) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(10))
-            .build();
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
         HttpHermesClient {
             base_url: base_url.trim_end_matches('/').to_string(),
             api_key,
@@ -78,13 +79,14 @@ impl HermesClient for HttpHermesClient {
         let request = self
             .agent
             .get(&url)
-            .set("Authorization", &self.api_key.bearer_header());
+            .header("Authorization", self.api_key.bearer_header());
         match request.call() {
-            Ok(response) => response
-                .into_string()
+            Ok(mut response) => response
+                .body_mut()
+                .read_to_string()
                 .map_err(|e| FetchError::Transport(format!("reading body of {url}: {e}"))),
-            Err(ureq::Error::Status(code, _)) => Err(FetchError::Status { code, url }),
-            Err(ureq::Error::Transport(e)) => Err(FetchError::Transport(format!("{url}: {e}"))),
+            Err(ureq::Error::StatusCode(code)) => Err(FetchError::Status { code, url }),
+            Err(e) => Err(FetchError::Transport(format!("{url}: {e}"))),
         }
     }
 }

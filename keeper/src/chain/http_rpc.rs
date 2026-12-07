@@ -28,9 +28,10 @@ pub struct HttpSolanaRpc {
 impl HttpSolanaRpc {
     /// Example: `let rpc = HttpSolanaRpc::new("https://api.devnet.solana.com");`
     pub fn new(url: &str) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(30))
-            .build();
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .build()
+            .into();
         HttpSolanaRpc {
             url: url.to_string(),
             agent,
@@ -39,14 +40,15 @@ impl HttpSolanaRpc {
 
     fn call(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let reply = self
+        let mut reply = self
             .agent
             .post(&self.url)
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string())
+            .header("Content-Type", "application/json")
+            .send(body.to_string())
             .map_err(|e| rpc_error(method, describe_http_error(&self.url, &e)))?;
         let text = reply
-            .into_string()
+            .body_mut()
+            .read_to_string()
             .map_err(|e| rpc_error(method, format!("unreadable reply: {e}")))?;
         result_of(method, &text)
     }
@@ -143,10 +145,12 @@ pub fn endpoint_label(url: &str) -> String {
 fn describe_http_error(url: &str, error: &ureq::Error) -> String {
     let endpoint = endpoint_label(url);
     match error {
-        ureq::Error::Status(code, _) => format!("{endpoint} answered HTTP {code}"),
-        ureq::Error::Transport(transport) => {
-            format!("{endpoint} unreachable: {:?}", transport.kind())
+        ureq::Error::StatusCode(code) => format!("{endpoint} answered HTTP {code}, expected 2xx"),
+        ureq::Error::Io(error) => format!("{endpoint} I/O {:?}, expected a response", error.kind()),
+        ureq::Error::Timeout(timeout) => {
+            format!("{endpoint} timeout {timeout:?}, expected a response")
         }
+        _ => format!("{endpoint} transport failure, expected a valid HTTP response"),
     }
 }
 
@@ -289,6 +293,20 @@ fn u64_list(value: &Value) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_errors_redact_ureq_payloads_and_keep_status_codes() {
+        let url: &str = "https://rpc.example/SECRET?api-key=SECRET";
+        let bad_uri: ureq::Error = ureq::Error::BadUri(url.to_string());
+        let message: String = describe_http_error(url, &bad_uri);
+        assert!(message.starts_with("https://rpc.example transport failure"));
+        assert!(!message.contains("SECRET"));
+        let status: String = describe_http_error(url, &ureq::Error::StatusCode(429));
+        assert_eq!(
+            status,
+            "https://rpc.example answered HTTP 429, expected 2xx"
+        );
+    }
 
     #[test]
     fn node_errors_carry_the_telling_log_lines() {
