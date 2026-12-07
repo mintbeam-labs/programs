@@ -8,7 +8,6 @@ use anchor_lang::prelude::Pubkey;
 use anchor_lang::AccountDeserialize;
 use mintbeam_feeds::PriceObservation;
 use mintbeam_predict::{RoundOutcome, RoundSeries, RoundWindow};
-use sha2::{Digest, Sha256};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
@@ -18,9 +17,10 @@ use crate::instructions::feeds::observation_address;
 use crate::instructions::predict::{amm_market_addresses, round_address};
 use crate::instructions::pyth_receiver::WORMHOLE_RECEIVER_ID;
 use crate::instructions::token::{token_account_address, token_amount};
-use crate::posting_keys::{posting_keypair, PostingRole};
+use crate::posting_keys::{market_id_candidate, posting_keypair, PostingRole};
 
-/// Market ids tried per round before giving up for this tick (ids are global in pm-AMM).
+/// Market ids tried per round before giving up for this tick (ids are global in pm-AMM,
+/// so anyone may take one; ours are derived from the keeper's secret to be unguessable).
 pub const MARKET_ID_ATTEMPTS: u64 = 3;
 /// Extra windows scanned behind `now`, so rounds left by a stopped keeper still close.
 pub const LOOKBACK_EXTRA_WINDOWS: i64 = 24;
@@ -90,7 +90,7 @@ impl SeriesSnapshot {
         self.rounds.iter().find(|r| r.start_ts == start_ts)
     }
 
-    /// Example: `snapshot.free_market_id(1_200) == Some(market_id_candidate(&series, 1_200, 0))`.
+    /// Example: `snapshot.free_market_id(1_200) == Some(market_id_candidate(&keeper, &series, 1_200, 0))`.
     pub fn free_market_id(&self, start_ts: i64) -> Option<u64> {
         let found = self
             .free_market_ids
@@ -105,20 +105,6 @@ impl SeriesSnapshot {
             .iter()
             .find(|b| b.boundary_ts == boundary_ts)
     }
-}
-
-/// The AMM market id tried for the round at `start_ts`: a hash of the series, the
-/// start and the attempt, so a restarted keeper picks the same id again.
-///
-/// Example: `market_id_candidate(&series, 1_200, 0)`.
-pub fn market_id_candidate(series: &Pubkey, start_ts: i64, attempt: u64) -> u64 {
-    let mut hasher = Sha256::new();
-    hasher.update(b"mintbeam-market-id/v1");
-    hasher.update(series.as_ref());
-    hasher.update(start_ts.to_le_bytes());
-    hasher.update(attempt.to_le_bytes());
-    let digest = hasher.finalize();
-    u64::from_le_bytes(digest[..8].try_into().expect("8 bytes"))
 }
 
 /// Grid starts scanned at `now`: back far enough to close finished rounds, ahead
@@ -252,7 +238,7 @@ impl AddressPlan {
             .collect();
         let markets = starts
             .iter()
-            .map(|s| market_attempts(&series.address, *s))
+            .map(|s| market_attempts(keeper, &series.address, *s))
             .collect();
         let keeper_collateral = token_account_address(&keeper.pubkey(), &series.collateral_mint);
         AddressPlan {
@@ -303,9 +289,9 @@ fn posting_addresses(series: &SeriesFacts, keeper: &Keypair, boundary_ts: i64) -
     ]
 }
 
-fn market_attempts(series: &Pubkey, start_ts: i64) -> Vec<(u64, Pubkey)> {
+fn market_attempts(keeper: &Keypair, series: &Pubkey, start_ts: i64) -> Vec<(u64, Pubkey)> {
     (0..MARKET_ID_ATTEMPTS)
-        .map(|attempt| market_id_candidate(series, start_ts, attempt))
+        .map(|attempt| market_id_candidate(keeper, series, start_ts, attempt))
         .map(|id| (id, amm_market_addresses(id).market))
         .collect()
 }

@@ -76,23 +76,6 @@ fn observation_account(series: &SeriesFacts, boundary_ts: i64, rent_payer: Pubke
 }
 
 #[test]
-fn market_ids_are_stable_and_differ_by_attempt_and_start() {
-    let series = Pubkey::new_unique();
-    assert_eq!(
-        market_id_candidate(&series, 1_200, 0),
-        market_id_candidate(&series, 1_200, 0)
-    );
-    assert_ne!(
-        market_id_candidate(&series, 1_200, 0),
-        market_id_candidate(&series, 1_200, 1)
-    );
-    assert_ne!(
-        market_id_candidate(&series, 1_200, 0),
-        market_id_candidate(&series, 1_500, 0)
-    );
-}
-
-#[test]
 fn the_scan_reaches_back_past_retention_and_ahead_to_the_opens() {
     let starts = scan_starts(&series(), 1_000, 2);
     assert_eq!(*starts.last().unwrap(), 1_500);
@@ -165,14 +148,15 @@ fn a_snapshot_decodes_rounds_observations_postings_and_balances() {
     assert_eq!(snapshot.free_market_id(900), None, "the round exists");
     assert_eq!(
         snapshot.free_market_id(1_200),
-        Some(market_id_candidate(&series.address, 1_200, 0))
+        Some(market_id_candidate(&keeper, &series.address, 1_200, 0))
     );
 }
 
 #[test]
 fn a_taken_market_id_moves_to_the_next_attempt() {
     let (rpc, keeper, series) = (FakeSolanaRpc::default(), Keypair::new(), series());
-    let taken = amm_market_addresses(market_id_candidate(&series.address, 1_200, 0)).market;
+    let taken =
+        amm_market_addresses(market_id_candidate(&keeper, &series.address, 1_200, 0)).market;
     rpc.put(
         taken,
         ChainAccount {
@@ -189,7 +173,7 @@ fn a_taken_market_id_moves_to_the_next_attempt() {
     let snapshot = reader.read(&series, 1_000).unwrap();
     assert_eq!(
         snapshot.free_market_id(1_200),
-        Some(market_id_candidate(&series.address, 1_200, 1))
+        Some(market_id_candidate(&keeper, &series.address, 1_200, 1))
     );
 }
 
