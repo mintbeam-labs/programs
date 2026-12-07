@@ -6,6 +6,7 @@
 //! `mintbeam_feeds` program applies (`prev_publish_time < T <= publish_time`, lag
 //! and confidence limits), so a bad update fails here instead of on-chain.
 
+pub mod action_log;
 pub mod boundary_fetch;
 pub mod chain;
 pub mod cluster_guard;
