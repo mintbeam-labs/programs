@@ -17,6 +17,7 @@ pub mod clock;
 pub mod fakes;
 pub mod http_rpc;
 pub mod sender;
+pub mod simulation;
 
 /// An account as the keeper needs it: balance, owner and raw data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,19 @@ pub struct TransactionMeta {
     pub pre_balances: Vec<u64>,
     pub post_balances: Vec<u64>,
     pub return_data: Option<Vec<u8>>,
+}
+
+/// What a transaction would do, run against the cluster's state without landing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Simulation {
+    /// Slot of the state the simulation ran against.
+    pub slot: u64,
+    /// The transaction error as the node reports it, `None` when it would succeed.
+    pub error: Option<String>,
+    pub compute_units: u64,
+    /// Raw return data; the cluster trims trailing zero bytes.
+    pub return_data: Option<Vec<u8>>,
+    pub logs: Vec<String>,
 }
 
 /// A failed RPC call: the method and what went wrong (never a secret).
@@ -99,6 +113,11 @@ pub trait SolanaRpc {
     ///
     /// Example: `let meta = rpc.transaction_meta(&signature)?;`
     fn transaction_meta(&self, signature: &str) -> Result<Option<TransactionMeta>, RpcError>;
+    /// Run an unsigned transaction on a fresh blockhash without signature checks; it
+    /// never lands. The fee payer must exist on the cluster.
+    ///
+    /// Example: `rpc.simulate_transaction(&Transaction::new_unsigned(message))?.return_data`.
+    fn simulate_transaction(&self, transaction: &Transaction) -> Result<Simulation, RpcError>;
 }
 
 /// The cluster's own clock (the programs read `Clock::unix_timestamp`).

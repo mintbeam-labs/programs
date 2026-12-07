@@ -10,7 +10,7 @@ use solana_hash::Hash;
 use solana_transaction::Transaction;
 
 use super::{
-    ChainAccount, ChainClock, RecentBlockhash, RpcError, SignatureState, SolanaRpc,
+    ChainAccount, ChainClock, RecentBlockhash, RpcError, SignatureState, Simulation, SolanaRpc,
     TransactionMeta, Waiter,
 };
 
@@ -34,6 +34,11 @@ pub struct FakeSolanaRpc {
     /// When set, sent transactions never land and the chain is at this height.
     dropped_at_height: Cell<Option<u64>>,
     program_search_failure: RefCell<Option<String>>,
+    /// What `simulate_transaction` answers; `None` refuses the call.
+    simulation: RefCell<Option<Simulation>>,
+    simulated: RefCell<Vec<Transaction>>,
+    /// Accounts the next accepted send creates, as a landed transaction would.
+    created_on_send: RefCell<Vec<(Pubkey, ChainAccount)>>,
 }
 
 impl FakeSolanaRpc {
@@ -81,6 +86,27 @@ impl FakeSolanaRpc {
     /// Example: `rpc.drop_sends_at_height(FAKE_LAST_VALID_BLOCK_HEIGHT + 1)`.
     pub fn drop_sends_at_height(&self, height: u64) {
         self.dropped_at_height.set(Some(height));
+    }
+
+    /// The next accepted send creates `account` at `address`.
+    ///
+    /// Example: `rpc.create_on_send(feed, registered_feed_account)`.
+    pub fn create_on_send(&self, address: Pubkey, account: ChainAccount) {
+        self.created_on_send.borrow_mut().push((address, account));
+    }
+
+    /// Every later simulation answers `simulation`.
+    ///
+    /// Example: `rpc.set_simulation(Simulation { compute_units: 40_000, ..Default::default() })`.
+    pub fn set_simulation(&self, simulation: Simulation) {
+        self.simulation.replace(Some(simulation));
+    }
+
+    /// Transactions simulated so far, in order; they never count as sent.
+    ///
+    /// Example: `assert_eq!(rpc.simulated().len(), 1);`
+    pub fn simulated(&self) -> Vec<Transaction> {
+        self.simulated.borrow().clone()
     }
 
     /// Lamports the fee payer loses per finalized transaction (default 0).
@@ -139,6 +165,8 @@ impl SolanaRpc for FakeSolanaRpc {
             return Err(RpcError { method, detail });
         }
         self.sent.borrow_mut().push(transaction.clone());
+        let created: Vec<(Pubkey, ChainAccount)> = self.created_on_send.take();
+        self.accounts.borrow_mut().extend(created);
         Ok(transaction.signatures[0].to_string())
     }
 
@@ -155,6 +183,14 @@ impl SolanaRpc for FakeSolanaRpc {
             .iter()
             .find(|tx| tx.signatures[0].to_string() == signature);
         Ok(found.map(|tx| self.meta_of(tx)))
+    }
+
+    fn simulate_transaction(&self, transaction: &Transaction) -> Result<Simulation, RpcError> {
+        self.simulated.borrow_mut().push(transaction.clone());
+        self.simulation.borrow().clone().ok_or_else(|| RpcError {
+            method: "simulateTransaction".into(),
+            detail: "the fake has no simulation set, expected set_simulation first".into(),
+        })
     }
 }
 

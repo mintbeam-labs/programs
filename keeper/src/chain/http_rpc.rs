@@ -13,7 +13,10 @@ use serde_json::{json, Value};
 use solana_hash::Hash;
 use solana_transaction::Transaction;
 
-use super::{ChainAccount, RecentBlockhash, RpcError, SignatureState, SolanaRpc, TransactionMeta};
+use super::simulation::{simulation_of, simulation_options};
+use super::{
+    ChainAccount, RecentBlockhash, RpcError, SignatureState, Simulation, SolanaRpc, TransactionMeta,
+};
 
 /// `getMultipleAccounts` accepts at most 100 addresses per call.
 const MAX_ACCOUNTS_PER_CALL: usize = 100;
@@ -115,12 +118,18 @@ impl SolanaRpc for HttpSolanaRpc {
 
     fn send_transaction(&self, transaction: &Transaction) -> Result<String, RpcError> {
         let method = "sendTransaction";
-        let wire = bincode::serialize(transaction)
-            .map_err(|e| rpc_error(method, format!("serializing: {e}")))?;
+        let wire = wire_base64(method, transaction)?;
         let options =
             json!({"encoding": "base64", "preflightCommitment": COMMITMENT, "maxRetries": 5});
-        let result = self.call(method, json!([BASE64.encode(wire), options]))?;
+        let result = self.call(method, json!([wire, options]))?;
         text_of(method, &result)
+    }
+
+    fn simulate_transaction(&self, transaction: &Transaction) -> Result<Simulation, RpcError> {
+        let method = "simulateTransaction";
+        let wire = wire_base64(method, transaction)?;
+        let result = self.call(method, json!([wire, simulation_options(COMMITMENT)]))?;
+        simulation_of(&result)
     }
 
     fn signature_state(&self, signature: &str) -> Result<SignatureState, RpcError> {
@@ -201,6 +210,13 @@ pub fn recent_blockhash_of(result: &Value) -> Result<RecentBlockhash, RpcError> 
         hash,
         last_valid_block_height,
     })
+}
+
+/// A transaction in the base64 wire format `sendTransaction` and `simulateTransaction` take.
+fn wire_base64(method: &str, transaction: &Transaction) -> Result<String, RpcError> {
+    let wire = bincode::serialize(transaction)
+        .map_err(|e| rpc_error(method, format!("serializing: {e}")))?;
+    Ok(BASE64.encode(wire))
 }
 
 fn rpc_error(method: &str, detail: String) -> RpcError {
