@@ -39,4 +39,20 @@ pub enum FeedsError {
     NotCloseAuthority,
     #[msg("Account is not the rent payer recorded on this observation")]
     WrongRentPayer,
+    #[msg("Pool address or required accounts do not match the registered references")]
+    WrongPoolReference,
+    #[msg("Pool does not contain the registered token/paired mint")]
+    WrongPoolMints,
+    #[msg("Paired mint must match the major feed's authenticated asset mint")]
+    WrongMajorAsset,
+    #[msg("Pool migrated: completed bonding curve must be re-pointed")]
+    PoolMigrated,
+    #[msg("Real paired reserve is below the registered liquidity floor")]
+    InsufficientPoolLiquidity,
+    #[msg("Pool reserves must be positive")]
+    EmptyPool,
+    #[msg("DEX spot cannot record round observations; manipulation-resistant settlement required")]
+    DexObservationDisabled,
+    #[msg("Mint decimals must be between 0 and 18")]
+    InvalidDecimals,
 }

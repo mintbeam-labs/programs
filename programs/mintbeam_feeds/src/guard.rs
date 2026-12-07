@@ -15,8 +15,17 @@ where
     if condition {
         return Ok(());
     }
-    msg!("{}: {}", error, detail());
+    log_rejection(&format!("{}: {}", error, detail()));
     Err(error.into())
+}
+
+/// Structured diagnostics; host tools reserve stdout for their one JSON result.
+/// Example: `log_rejection("reserve=0, expected > 0")`.
+pub fn log_rejection(detail: &str) {
+    #[cfg(target_os = "solana")]
+    msg!("{{\"rejected\":{:?}}}", detail);
+    #[cfg(not(target_os = "solana"))]
+    eprintln!("{{\"rejected\":{:?}}}", detail);
 }
 
 #[cfg(test)]

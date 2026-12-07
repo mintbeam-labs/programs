@@ -232,6 +232,7 @@ mod tests {
     #[test]
     fn untouched_watched_accounts_change_by_zero() {
         let meta = TransactionMeta {
+            return_data: None,
             fee: 0,
             compute_units: 0,
             account_keys: vec![Pubkey::new_unique()],

@@ -1,0 +1,17 @@
+{
+  "pubkey": "9oWeideRd9yfyCfXQ5pcS6JSiMFoz9DwncLGC475ESEV",
+  "account": {
+    "data": [
+      "8ZptBBGxbbz/AACv+qxc9JiqKA266P/5nY0qjUEpT760ePi/kTOES7IXNf09M4eCpbqkDpk8UM01qconOIHqHbril4F2dRt6GXvfBpuIV/6rgYT7aH9jRhjANdrEOdwa6ztVmKDwAAAAAAEpVtoj55wwEfkFu1Pl3r7BzJIeUYzFACS93TpAYrPk+mjYbqrAJ5RaiqOL2yvdcTDW2s2MW+N4M/vFOmrxL05NpTjCjJcRFpWs8XC55poesJAoOaU6PSDp11YpJHbnLQcT821Z0AMAAImQtFmwDMEb9ZZc1ptEnvTjMErtI1QMu4iTYQH5pWnWAAAdktQXBAAAAAAAAAAAAAAAAAAAAAAAAAAAANjjAQAAAAAAmdFHAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+      "base64"
+    ],
+    "executable": false,
+    "lamports": 2179320,
+    "owner": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+    "rentEpoch": 18446744073709551615,
+    "space": 301
+  },
+  "slot": 478489421,
+  "fetched_at": "2026-12-07T06:43:00.044739+00:00",
+  "rpc": "https://api.mainnet-beta.solana.com"
+}

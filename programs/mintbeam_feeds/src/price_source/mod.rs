@@ -36,7 +36,7 @@ pub trait QuoteDecoder {
     fn decode(&self, data: &[u8]) -> Result<OracleQuote>;
 }
 
-/// Decoder for a source kind; reserved kinds fail.
+/// Decoder for single-account oracles; DEX reads use the multi-account `dex_read` path.
 ///
 /// Example: `decoder_for(PriceSourceKind::PythPull)?.owner_program() == pyth_solana_receiver_sdk::ID`.
 pub fn decoder_for(kind: PriceSourceKind) -> Result<&'static dyn QuoteDecoder> {
@@ -44,7 +44,7 @@ pub fn decoder_for(kind: PriceSourceKind) -> Result<&'static dyn QuoteDecoder> {
         PriceSourceKind::MockOracle => mock_decoder(),
         PriceSourceKind::PythPull => Ok(&PythPullDecoder),
         PriceSourceKind::DexPoolSpot => {
-            msg!("source kind={kind:?}: expected MockOracle or PythPull");
+            crate::guard::log_rejection(&format!("source kind={kind:?}, expected single-account oracle; DEX requires pool and major references"));
             err!(FeedsError::SourceKindNotImplemented)
         }
     }
@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn decoder_for_rejects_the_reserved_dex_kind() {
+    fn single_account_decoder_refuses_multi_account_dex_kind() {
         let result = decoder_for(PriceSourceKind::DexPoolSpot).map(|_| ());
         assert_eq!(
             result.unwrap_err(),

@@ -41,3 +41,9 @@ pub use hermes_response::{parse_hermes_response, HermesUpdate, ParsedPrice};
 /// depend on `pythnet-sdk` directly.
 pub use pythnet_sdk::wire::v1::MerklePriceUpdate;
 pub use signed_payload::{price_message, split_signed_payload, SignedPayload};
+pub mod pool_addresses;
+pub mod pool_cli;
+pub mod pool_cli_args;
+pub mod pool_discovery;
+pub mod pool_output;
+pub mod pool_snapshot;

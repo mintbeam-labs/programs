@@ -33,9 +33,25 @@ pub struct FakeSolanaRpc {
     fee_payer_cost: Cell<u64>,
     /// When set, sent transactions never land and the chain is at this height.
     dropped_at_height: Cell<Option<u64>>,
+    program_search_failure: RefCell<Option<String>>,
 }
 
 impl FakeSolanaRpc {
+    fn allow_program_search(&self) -> Result<(), RpcError> {
+        if let Some(detail) = self.program_search_failure.borrow().clone() {
+            return Err(RpcError {
+                method: "getProgramAccounts".into(),
+                detail,
+            });
+        }
+        Ok(())
+    }
+
+    /// Model a public RPC refusing filtered scans. Example: `rpc.refuse_program_search("HTTP 429")`.
+    pub fn refuse_program_search(&self, reason: &str) {
+        self.program_search_failure
+            .replace(Some(reason.to_string()));
+    }
     /// Example: `rpc.put(address, ChainAccount { lamports, owner, data })`.
     pub fn put(&self, address: Pubkey, account: ChainAccount) {
         self.accounts.borrow_mut().insert(address, account);
@@ -76,6 +92,23 @@ impl FakeSolanaRpc {
 }
 
 impl SolanaRpc for FakeSolanaRpc {
+    fn program_accounts(
+        &self,
+        program: &Pubkey,
+        offset: usize,
+        mint: &Pubkey,
+    ) -> Result<Vec<Pubkey>, RpcError> {
+        self.allow_program_search()?;
+        let accounts = self.accounts.borrow();
+        Ok(accounts
+            .iter()
+            .filter(|(_, account)| {
+                account.owner == *program
+                    && account.data.get(offset..offset + 32) == Some(mint.as_ref())
+            })
+            .map(|(key, _)| *key)
+            .collect())
+    }
     fn genesis_hash(&self) -> Result<String, RpcError> {
         Ok(self.genesis.borrow().clone())
     }
@@ -132,6 +165,7 @@ impl FakeSolanaRpc {
         let mut post = pre.clone();
         post[0] -= self.fee_payer_cost.get();
         TransactionMeta {
+            return_data: None,
             fee: self.fee_payer_cost.get(),
             compute_units: 1_000,
             account_keys: keys,

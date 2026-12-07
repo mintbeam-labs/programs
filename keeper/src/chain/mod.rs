@@ -49,6 +49,7 @@ pub struct TransactionMeta {
     pub account_keys: Vec<Pubkey>,
     pub pre_balances: Vec<u64>,
     pub post_balances: Vec<u64>,
+    pub return_data: Option<Vec<u8>>,
 }
 
 /// A failed RPC call: the method and what went wrong (never a secret).
@@ -67,6 +68,13 @@ impl fmt::Display for RpcError {
 /// JSON-RPC methods the keeper uses. Implemented over HTTP for clusters and by
 /// [`fakes::FakeSolanaRpc`] in tests.
 pub trait SolanaRpc {
+    /// Filtered address search. Example: `rpc.program_accounts(&program, 43, &mint)?`.
+    fn program_accounts(
+        &self,
+        program: &Pubkey,
+        offset: usize,
+        mint: &Pubkey,
+    ) -> Result<Vec<Pubkey>, RpcError>;
     /// Example: `rpc.genesis_hash()? == DEVNET_GENESIS`.
     fn genesis_hash(&self) -> Result<String, RpcError>;
     /// One entry per address, `None` for an account that does not exist.

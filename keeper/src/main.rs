@@ -35,6 +35,9 @@ fn main() -> ExitCode {
 }
 
 fn keeper_main(raw: &[String]) -> Result<(), String> {
+    if run_pool_cli(raw)? {
+        return Ok(());
+    }
     let args = parse_args(raw)?;
     let keeper = load_keypair(&args.keypair)?;
     let rpc = HttpSolanaRpc::new(&args.url);
@@ -50,6 +53,20 @@ fn keeper_main(raw: &[String]) -> Result<(), String> {
         Command::Setup => setup(&args, &rpc, &keeper, &log, cluster, &genesis),
         Command::Run => run(&args, &rpc, &keeper, &log),
     }
+}
+
+fn run_pool_cli(raw: &[String]) -> Result<bool, String> {
+    if !raw
+        .first()
+        .is_some_and(|command| command == "find-pool" || command == "register-pool")
+    {
+        return Ok(false);
+    }
+    let args = mintbeam_keeper::pool_cli_args::parse_pool_args(raw)?;
+    let rpc = HttpSolanaRpc::new(&args.url);
+    let output = mintbeam_keeper::pool_cli::run_pool_command(&args, &rpc)?;
+    println!("{output}");
+    Ok(true)
 }
 
 fn setup(

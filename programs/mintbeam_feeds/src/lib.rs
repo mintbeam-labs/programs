@@ -8,10 +8,14 @@
 //! majors; a mock oracle for local tests). This program never sees an HTTP API.
 #![allow(unexpected_cfgs)]
 
+pub mod asset_binding;
 pub mod constants;
+pub mod dex_math;
+pub mod dex_read;
 pub mod errors;
 pub mod guard;
 pub mod instructions;
+pub mod pool_source;
 pub mod price_math;
 pub mod price_source;
 pub mod quote_rules;
@@ -28,6 +32,19 @@ declare_id!("4NhZzw5WCuyMVzAijr2o8B3j4zPMQeKG6Ywx8C2vHYjS");
 #[program]
 pub mod mintbeam_feeds {
     use super::*;
+
+    /// Register a pool-backed spot reference. Example: `register_dex_feed(ctx, params)`.
+    pub fn register_dex_feed(ctx: Context<RegisterDexFeed>, params: DexRegistration) -> Result<()> {
+        instructions::handle_register_dex_feed(ctx, params)
+    }
+
+    /// Authority-only re-point to a validated replacement pool. Example: `repoint_dex_feed(ctx, PoolLayout::PumpSwap)`.
+    pub fn repoint_dex_feed(
+        ctx: Context<RepointDexFeed>,
+        layout: pool_source::PoolLayout,
+    ) -> Result<()> {
+        instructions::handle_repoint_dex_feed(ctx, layout)
+    }
 
     /// Register a feed under the signer's namespace.
     /// Example: `register_feed(b"BTC/USD" padded, PriceSource { kind: PythPull, feed_id }, limits)`.

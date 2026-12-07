@@ -67,6 +67,17 @@ impl HttpSolanaRpc {
 }
 
 impl SolanaRpc for HttpSolanaRpc {
+    fn program_accounts(
+        &self,
+        program: &Pubkey,
+        offset: usize,
+        mint: &Pubkey,
+    ) -> Result<Vec<Pubkey>, RpcError> {
+        let options = json!({"encoding":"base64","commitment":COMMITMENT,"dataSlice":{"offset":0,"length":0},
+            "filters":[{"memcmp":{"offset":offset,"bytes":mint.to_string()}}]});
+        let result = self.call("getProgramAccounts", json!([program.to_string(), options]))?;
+        program_keys(&result)
+    }
     fn genesis_hash(&self) -> Result<String, RpcError> {
         let result = self.call("getGenesisHash", json!([]))?;
         text_of("getGenesisHash", &result)
@@ -139,6 +150,24 @@ pub fn endpoint_label(url: &str) -> String {
         true => host.to_string(),
         false => format!("{scheme}://{host}"),
     }
+}
+
+fn program_keys(result: &Value) -> Result<Vec<Pubkey>, RpcError> {
+    let entries = result
+        .as_array()
+        .ok_or_else(|| rpc_error("getProgramAccounts", format!("{result}, expected array")))?;
+    entries
+        .iter()
+        .map(|entry| {
+            let key = text_of("getProgramAccounts", &entry["pubkey"])?;
+            Pubkey::from_str(&key).map_err(|e| {
+                rpc_error(
+                    "getProgramAccounts",
+                    format!("key={key}: {e}, expected pubkey"),
+                )
+            })
+        })
+        .collect()
 }
 
 /// An HTTP failure without ureq's own text, which repeats the full URL.
@@ -265,23 +294,51 @@ pub fn signature_state_of(status: &Value) -> SignatureState {
 ///
 /// Example: `meta_of(&get_transaction_result)?.compute_units`.
 pub fn meta_of(result: &Value) -> Result<TransactionMeta, RpcError> {
-    let method = "getTransaction";
     let meta = &result["meta"];
-    let keys = result["transaction"]["message"]["accountKeys"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let account_keys = keys
-        .iter()
-        .map(|key| Pubkey::from_str(key.as_str().unwrap_or_default()))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| rpc_error(method, format!("account key: {e}")))?;
+    let account_keys = transaction_keys(result)?;
     Ok(TransactionMeta {
         fee: meta["fee"].as_u64().unwrap_or(0),
         compute_units: meta["computeUnitsConsumed"].as_u64().unwrap_or(0),
         account_keys,
         pre_balances: u64_list(&meta["preBalances"]),
         post_balances: u64_list(&meta["postBalances"]),
+        return_data: decode_return_data(&meta["returnData"])?,
+    })
+}
+
+fn transaction_keys(result: &Value) -> Result<Vec<Pubkey>, RpcError> {
+    let keys = result["transaction"]["message"]["accountKeys"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    keys.iter()
+        .map(|key| Pubkey::from_str(key.as_str().unwrap_or_default()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| {
+            rpc_error(
+                "getTransaction",
+                format!("account key: {e}, expected public key"),
+            )
+        })
+}
+
+/// Decode CPI return bytes from RPC metadata. Example: `decode_return_data(&meta["returnData"])?`.
+pub fn decode_return_data(value: &Value) -> Result<Option<Vec<u8>>, RpcError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let encoded = text_of("getTransaction(returnData)", &value["data"][0])?;
+    if value["data"][1] != "base64" {
+        return Err(rpc_error(
+            "getTransaction(returnData)",
+            format!("encoding={}, expected base64", value["data"][1]),
+        ));
+    }
+    BASE64.decode(encoded.as_bytes()).map(Some).map_err(|e| {
+        rpc_error(
+            "getTransaction(returnData)",
+            format!("invalid base64 {encoded}: {e}"),
+        )
     })
 }
 
@@ -293,6 +350,24 @@ fn u64_list(value: &Value) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn program_keys_and_return_data_require_rpc_shapes() {
+        let key = Pubkey::new_unique();
+        assert_eq!(
+            program_keys(&json!([{"pubkey":key.to_string()}])).unwrap(),
+            vec![key]
+        );
+        assert!(program_keys(&json!({"pubkey":"wrong"})).is_err());
+        assert!(program_keys(&json!([{"pubkey":"wrong"}])).is_err());
+        assert_eq!(
+            decode_return_data(&json!({"data":["AQI=","base64"]})).unwrap(),
+            Some(vec![1, 2])
+        );
+        assert_eq!(decode_return_data(&Value::Null).unwrap(), None);
+        assert!(decode_return_data(&json!({"data":["AQI=","hex"]})).is_err());
+        assert!(decode_return_data(&json!({"data":["%%%","base64"]})).is_err());
+    }
 
     #[test]
     fn http_errors_redact_ureq_payloads_and_keep_status_codes() {

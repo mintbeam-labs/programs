@@ -40,6 +40,7 @@ build_release_programs() {
 
 run_tests() {
     cargo test --workspace "$@"
+    cargo test -p mintbeam_keeper --example dex_fork "$@"
     # Cargo unifies features across the workspace (the tests crate enables
     # `mock-oracle`), so the feeds unit tests run once more without it.
     cargo test -p mintbeam_feeds "$@"

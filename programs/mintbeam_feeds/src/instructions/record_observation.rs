@@ -39,6 +39,7 @@ pub fn handle_record_observation(
     ctx: Context<RecordObservation>,
     boundary_ts: i64,
 ) -> Result<ObservedPrice> {
+    check_boundary_source(ctx.accounts.feed.source.kind)?;
     if ctx.accounts.observation.is_recorded() {
         return Ok(ctx.accounts.observation.price);
     }
@@ -49,6 +50,14 @@ pub fn handle_record_observation(
     let bump = ctx.bumps.observation;
     ctx.accounts.store(boundary_ts, quote.observed, now, bump);
     Ok(quote.observed)
+}
+
+fn check_boundary_source(kind: crate::PriceSourceKind) -> Result<()> {
+    crate::guard::ensure(
+        kind != crate::PriceSourceKind::DexPoolSpot,
+        crate::errors::FeedsError::DexObservationDisabled,
+        || format!("source={kind:?}, expected manipulation-resistant boundary oracle"),
+    )
 }
 
 impl<'info> RecordObservation<'info> {

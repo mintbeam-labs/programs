@@ -2119,6 +2119,7 @@ name = "mintbeam_feeds"
 version = "0.1.0"
 dependencies = [
  "anchor-lang",
+ "anchor-spl",
  "mock_oracle",
  "pyth-solana-receiver-sdk",
 ]

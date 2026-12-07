@@ -10,7 +10,7 @@ pub enum PriceSourceKind {
     MockOracle,
     /// Pyth Core pull: a `PriceUpdateV2` account of the Solana receiver.
     PythPull,
-    /// Reserved for a DEX-pool spot price (AD-003). Not implemented.
+    /// Authenticated DEX marginal spot; never accepted for round observations.
     DexPoolSpot,
 }
 
@@ -42,6 +42,9 @@ pub struct FeedConfig {
     pub source: PriceSource,
     pub limits: FeedLimits,
     pub bump: u8,
+    /// Canonical underlying mint, derived from an audited Pyth binding for majors.
+    pub asset_mint: Pubkey,
+    pub dex: Option<crate::pool_source::DexFeedConfig>,
 }
 
 impl FeedConfig {
@@ -155,6 +158,8 @@ mod tests {
                 max_confidence_bps: 1,
             },
             bump: 0,
+            asset_mint: Pubkey::default(),
+            dex: None,
         };
         assert_eq!(config.symbol_str(), "ETH/USD");
     }

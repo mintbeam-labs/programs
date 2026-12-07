@@ -43,6 +43,8 @@ pub fn handle_register_feed(
     feed.source = source;
     feed.limits = limits;
     feed.bump = ctx.bumps.feed;
+    feed.asset_mint = crate::asset_binding::asset_mint(&source);
+    feed.dex = None;
     Ok(())
 }
 

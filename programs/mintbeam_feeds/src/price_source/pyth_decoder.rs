@@ -1,9 +1,9 @@
 //! Decoder for Pyth Core pull prices: `PriceUpdateV2` accounts of the Solana receiver
 //! `rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ` (oracle decision of 2026-12-06).
 //!
-//! Only fully verified updates are accepted. Live signed updates need a Pyth API key
-//! that this project does not have yet, so this decoder is tested against hand-built
-//! FIXTURE accounts only.
+//! Only fully verified updates are accepted. Tests cover synthetic refusal cases,
+//! real signed updates verified through the deployed receivers, and the public
+//! shard-zero price account: the latter needs no Mintbeam update posting.
 
 use anchor_lang::prelude::*;
 use pyth_solana_receiver_sdk::price_update::{PriceUpdateV2, VerificationLevel};
@@ -23,10 +23,10 @@ impl QuoteDecoder for PythPullDecoder {
 
     fn decode(&self, data: &[u8]) -> Result<OracleQuote> {
         let update = PriceUpdateV2::try_deserialize(&mut &data[..]).map_err(|error| {
-            msg!(
-                "PriceUpdateV2 data of {} bytes did not decode: {error}",
+            crate::guard::log_rejection(&format!(
+                "PriceUpdateV2 length={}: {error}, expected serialized PriceUpdateV2",
                 data.len()
-            );
+            ));
             error!(FeedsError::UndecodableSource)
         })?;
         ensure(

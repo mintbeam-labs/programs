@@ -5,6 +5,7 @@
 pub mod account_dumps;
 pub mod amm_client;
 pub mod assertions;
+pub mod dex_fixture;
 pub mod env;
 pub mod feeds_client;
 pub mod fixtures;
