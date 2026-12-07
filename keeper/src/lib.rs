@@ -14,6 +14,7 @@ pub mod config;
 pub mod feed_id;
 pub mod hermes_client;
 pub mod hermes_response;
+pub mod hermes_throttle;
 pub mod instructions;
 pub mod posting_keys;
 pub mod pyth_posting;
