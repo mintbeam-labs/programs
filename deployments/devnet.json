@@ -11,6 +11,35 @@
     "observation": "PDA of mintbeam_feeds, seeds [\"observation\", feed, boundary_ts as i64 little-endian]",
     "round": "PDA of mintbeam_predict, seeds [\"round\", series, start_ts as i64 little-endian]; start_ts is a multiple of window_secs"
   },
+  "dex_feeds": [
+    {
+      "address": "DS1o5JgfAiQcZrPeCoGzcpBJqFVHQgWzrPMWkv8At5qt",
+      "layout": "pump-swap",
+      "major_feed": "5Mbkes3f2T8hLiG4T8n6VCmsmib33WCWMr3xWKQhsF3J",
+      "major_price_account": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+      "max_confidence_bps": 50,
+      "max_price_age_secs": 60,
+      "min_paired_reserve": "250000000",
+      "paired_decimals": 9,
+      "paired_mint": "So11111111111111111111111111111111111111112",
+      "pool": "5h7Mzz61qQ9tMCRNAcxgrvxdJYvTKsvpJnXCHnbL9mxz",
+      "read_accounts": [
+        "DS1o5JgfAiQcZrPeCoGzcpBJqFVHQgWzrPMWkv8At5qt",
+        "5h7Mzz61qQ9tMCRNAcxgrvxdJYvTKsvpJnXCHnbL9mxz",
+        "5Mbkes3f2T8hLiG4T8n6VCmsmib33WCWMr3xWKQhsF3J",
+        "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+        "6y9fjKAyRT3YfCooqK74LdwraLfuWVpNC439YewjBJnU",
+        "22xsVT2bVMwBuBhCGG62JEZCbxn2t9s5imFsUcZgCJUA"
+      ],
+      "symbol": "YOO/USD",
+      "token_decimals": 6,
+      "token_mint": "GCH4ays8WcHBt8NYnB5XoJeMtXVenkT2cLj1wC74FVjR",
+      "vaults": [
+        "6y9fjKAyRT3YfCooqK74LdwraLfuWVpNC439YewjBJnU",
+        "22xsVT2bVMwBuBhCGG62JEZCbxn2t9s5imFsUcZgCJUA"
+      ]
+    }
+  ],
   "feeds": [
     {
       "address": "54NSVTYAeaJDQCm6H4dub66MgrRwrmevaVL2bnxsjw5L",
