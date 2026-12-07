@@ -6,7 +6,8 @@
 #   - the RPC's genesis hash is not devnet's (a local URL needs --rehearsal instead,
 #     because a local fork such as surfpool reports its datasource's genesis hash);
 #   - a program keypair in .keys/ does not match the `declare_id!` in the code;
-#   - a release binary is not SBPF v1 (the version devnet runs; see scripts/test.sh);
+#   - a pinned tool is missing (versions in scripts/toolchain.sh, put first on PATH here);
+#   - a release binary is not the SBPF version pinned there (devnet refuses v0-v2 deploys);
 #   - a program the code calls (pm-AMM, Metaplex, Pyth receiver, Wormhole) is missing;
 #   - a program id is already taken by another upgrade authority;
 #   - the payer holds less than the estimate (rent of both programs plus write fees).
@@ -22,6 +23,8 @@
 #   --rehearsal  target a local cluster (surfpool) with a throwaway payer.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/toolchain.sh
+. scripts/toolchain.sh
 
 readonly DEVNET_GENESIS="EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
 readonly CLI_CONFIG="scripts/solana-devnet.yml"
@@ -108,7 +111,9 @@ check_options() {
 
 check_tools() {
     local tool
-    for tool in solana solana-keygen anchor shasum od; do
+    use_pinned_toolchain
+    echo "tools:    solana $(solana --version | cut -d' ' -f2), anchor-cli $ANCHOR_VERSION, SBPF $SBPF_ARCH"
+    for tool in solana solana-keygen shasum od; do
         command -v "$tool" >/dev/null || die "missing tool '$tool', expected it on PATH"
     done
 }
@@ -142,16 +147,17 @@ check_program_key() {
 build_release() {
     local log
     log="$(mktemp)"
-    echo "build:    anchor build --arch v1 (release: no test features)"
-    anchor build --arch v1 >"$log" 2>&1 || die "anchor build --arch v1 failed (exit $?), log in $log"
+    echo "build:    anchor build --arch $SBPF_ARCH (release: no test features)"
+    "$ANCHOR" build --arch "$SBPF_ARCH" >"$log" 2>&1 || die "anchor build --arch $SBPF_ARCH failed (exit $?), log in $log"
     rm -f "$log"
 }
 
+# The ELF header's e_flags holds the SBPF version: 1 for v1, 3 for v3.
 check_binary() {
-    local so="target/deploy/$1.so" flags
+    local so="target/deploy/$1.so" flags expected="${SBPF_ARCH#v}"
     [ -f "$so" ] || die "'$so' missing after anchor build, expected the release binary"
     flags="$(od -An -t u4 -j 48 -N 4 "$so" | tr -d ' ')"
-    [ "$flags" = "1" ] || die "'$so' has ELF e_flags '$flags', expected 1 (SBPF v1, active on devnet)"
+    [ "$flags" = "$expected" ] || die "'$so' has ELF e_flags '$flags', expected $expected (SBPF $SBPF_ARCH, scripts/toolchain.sh)"
 }
 
 check_dependencies() {

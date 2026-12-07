@@ -1,10 +1,11 @@
 #!/usr/bin/env sh
 # Every Mintbeam test in one command: build the programs, then run unit tests, the
-# keeper's read-side tests and the in-process (LiteSVM) integration tests against
-# the deployed pm-AMM, Pyth receiver and Wormhole receiver binaries. No network.
+# keeper's tests and the in-process (LiteSVM) integration tests against the deployed
+# pm-AMM, Pyth receiver and Wormhole receiver binaries. No network.
 #
-# Why `--arch v1`: Anchor 1.2.1 defaults to SBPF v3, which is not active on devnet
-# or mainnet (checked 2026-12-06) and which LiteSVM refuses to load.
+# The toolchain (Solana CLI, cargo-build-sbf, platform-tools, anchor-cli, SBPF version)
+# is pinned in scripts/toolchain.sh; this script puts it first on PATH and fails with
+# install instructions when a pinned tool is missing. Nothing global is switched.
 #
 # Two kinds of binaries:
 #   1. TEST builds in target/test-sbf/, made with `cargo build-sbf`: the test double
@@ -18,18 +19,23 @@
 #        ./scripts/test.sh -- --nocapture   (also print compute-unit metrics)
 set -eu
 cd "$(dirname "$0")/.."
+. scripts/toolchain.sh
+use_pinned_toolchain
 
 TEST_OUT=target/test-sbf
 
 build_test_binaries() {
-    cargo build-sbf --arch v1 --manifest-path tests/mock_oracle/Cargo.toml \
-        --sbf-out-dir "$TEST_OUT"
-    cargo build-sbf --arch v1 --manifest-path programs/mintbeam_feeds/Cargo.toml \
-        --sbf-out-dir "$TEST_OUT" --features mock-oracle
+    cargo build-sbf --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION" \
+        --manifest-path tests/mock_oracle/Cargo.toml --sbf-out-dir "$TEST_OUT"
+    cargo build-sbf --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION" \
+        --manifest-path programs/mintbeam_feeds/Cargo.toml --sbf-out-dir "$TEST_OUT" \
+        --features mock-oracle
 }
 
 build_release_programs() {
-    anchor build --arch v1
+    # anchor passes its own --tools-version; use_pinned_toolchain checks that the
+    # pinned cargo-build-sbf defaults to $PLATFORM_TOOLS_VERSION.
+    "$ANCHOR" build --arch "$SBPF_ARCH"
 }
 
 run_tests() {
