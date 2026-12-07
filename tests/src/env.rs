@@ -248,19 +248,22 @@ mod tests {
 
     #[test]
     fn sbpf_v3_binaries_are_accepted() {
-        check_sbpf_version(std::path::Path::new("v3.so"), &elf_with_sbpf(3));
+        let path: &std::path::Path = std::path::Path::new("v3.so");
+        check_sbpf_version(path, &elf_with_sbpf(3));
     }
 
     #[test]
     #[should_panic(expected = "rebuild with `./scripts/test.sh`")]
     fn sbpf_v4_binaries_are_refused_with_the_fix() {
-        check_sbpf_version(std::path::Path::new("v4.so"), &elf_with_sbpf(4));
+        let path: &std::path::Path = std::path::Path::new("v4.so");
+        check_sbpf_version(path, &elf_with_sbpf(4));
     }
 
     #[test]
     #[should_panic(expected = "SBPF version None, expected <= v3")]
     fn truncated_headers_are_refused() {
-        check_sbpf_version(std::path::Path::new("truncated.so"), &[0; 12]);
+        let path: &std::path::Path = std::path::Path::new("truncated.so");
+        check_sbpf_version(path, &[0; 12]);
     }
 
     #[test]

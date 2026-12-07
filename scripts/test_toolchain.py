@@ -28,6 +28,7 @@ class FakeToolchain:
             executable.chmod(0o755)
 
     def run(self, command: str, shell: str = "sh") -> subprocess.CompletedProcess[str]:
+        """Run a guard using fake tools; example: fake.run("check_pins")."""
         prefix = f". {shlex.quote(str(PIN_SCRIPT))}; "
         prefix += f"SOLANA_BIN={shlex.quote(str(self.bin))}; SBF_BIN=$SOLANA_BIN; "
         prefix += 'ANCHOR="$SOLANA_BIN/anchor"; '
