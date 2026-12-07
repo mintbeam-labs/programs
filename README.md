@@ -4,6 +4,8 @@ Solana programs for Mintbeam's 5-minute Up/Down rounds:
 
 - `mintbeam_feeds` registers price feeds, reads validated prices and records one observation
   per round boundary;
+  it also reads authenticated pump.fun, PumpSwap and Raydium CPMM spot prices
+  composed with SOL/USD or USDC/USD (DEX round observations remain disabled);
 - `mintbeam_predict` opens rounds and creates, then resolves, their prediction markets on the
   **PREDICT pm-AMM** by CPI. After a retention period it closes finished rounds and their
   observations, returning the rent to whoever paid it, and its admin withdraws the market
@@ -121,6 +123,9 @@ exact mainnet figures because checking the feature-dependent rate is its purpose
 LiteSVM's mainnet snapshot is not a full devnet runtime replica.
 
 ## Layout
+
+See [DEX spot feeds](docs/dex-feeds.md) for registration/read accounts, client
+layout changes, `find-pool`, unsigned registration transactions and the local fork example.
 
 | Path | Contents |
 |---|---|
