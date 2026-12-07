@@ -1,0 +1,140 @@
+//! Named fakes of the chain interfaces, for tests: an in-memory cluster, a clock set
+//! by hand and a waiter that never sleeps. No network.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
+
+use anchor_lang::prelude::Pubkey;
+use solana_hash::Hash;
+use solana_transaction::Transaction;
+
+use super::{
+    ChainAccount, ChainClock, RpcError, SignatureState, SolanaRpc, TransactionMeta, Waiter,
+};
+
+/// Rent per byte the fake charges, including the 128-byte header (devnet, 2026-12-07).
+pub const FAKE_RENT_PER_BYTE: u64 = 2_575;
+
+/// An in-memory cluster: accounts set by the test, every sent transaction recorded.
+/// Sends succeed and confirm unless a refusal was queued with [`FakeSolanaRpc::refuse_next_send`].
+#[derive(Default)]
+pub struct FakeSolanaRpc {
+    accounts: RefCell<HashMap<Pubkey, ChainAccount>>,
+    sent: RefCell<Vec<Transaction>>,
+    refusals: RefCell<VecDeque<String>>,
+    genesis: RefCell<String>,
+    fee_payer_cost: Cell<u64>,
+}
+
+impl FakeSolanaRpc {
+    /// Example: `rpc.put(address, ChainAccount { lamports, owner, data })`.
+    pub fn put(&self, address: Pubkey, account: ChainAccount) {
+        self.accounts.borrow_mut().insert(address, account);
+    }
+
+    /// Example: `rpc.set_genesis(DEVNET_GENESIS)`.
+    pub fn set_genesis(&self, hash: &str) {
+        *self.genesis.borrow_mut() = hash.to_string();
+    }
+
+    /// The next send fails with `detail`, as a preflight refusal would.
+    ///
+    /// Example: `rpc.refuse_next_send("custom program error: 0x1772")`.
+    pub fn refuse_next_send(&self, detail: &str) {
+        self.refusals.borrow_mut().push_back(detail.to_string());
+    }
+
+    /// Transactions sent so far, in order.
+    ///
+    /// Example: `assert_eq!(rpc.sent().len(), 1);`
+    pub fn sent(&self) -> Vec<Transaction> {
+        self.sent.borrow().clone()
+    }
+
+    /// Lamports the fee payer loses per confirmed transaction (default 0).
+    ///
+    /// Example: `rpc.set_fee_payer_cost(5_000)`.
+    pub fn set_fee_payer_cost(&self, lamports: u64) {
+        self.fee_payer_cost.set(lamports);
+    }
+}
+
+impl SolanaRpc for FakeSolanaRpc {
+    fn genesis_hash(&self) -> Result<String, RpcError> {
+        Ok(self.genesis.borrow().clone())
+    }
+
+    fn accounts(&self, addresses: &[Pubkey]) -> Result<Vec<Option<ChainAccount>>, RpcError> {
+        let accounts = self.accounts.borrow();
+        Ok(addresses.iter().map(|a| accounts.get(a).cloned()).collect())
+    }
+
+    fn rent_minimum(&self, data_len: usize) -> Result<u64, RpcError> {
+        Ok((128 + data_len as u64) * FAKE_RENT_PER_BYTE)
+    }
+
+    fn latest_blockhash(&self) -> Result<Hash, RpcError> {
+        Ok(Hash::new_from_array([7; 32]))
+    }
+
+    fn send_transaction(&self, transaction: &Transaction) -> Result<String, RpcError> {
+        if let Some(detail) = self.refusals.borrow_mut().pop_front() {
+            let method = "sendTransaction".to_string();
+            return Err(RpcError { method, detail });
+        }
+        self.sent.borrow_mut().push(transaction.clone());
+        Ok(transaction.signatures[0].to_string())
+    }
+
+    fn signature_state(&self, _signature: &str) -> Result<SignatureState, RpcError> {
+        Ok(SignatureState::Confirmed)
+    }
+
+    fn transaction_meta(&self, signature: &str) -> Result<Option<TransactionMeta>, RpcError> {
+        let sent = self.sent.borrow();
+        let found = sent
+            .iter()
+            .find(|tx| tx.signatures[0].to_string() == signature);
+        Ok(found.map(|tx| self.meta_of(tx)))
+    }
+}
+
+impl FakeSolanaRpc {
+    fn meta_of(&self, transaction: &Transaction) -> TransactionMeta {
+        let keys = transaction.message.account_keys.clone();
+        let pre: Vec<u64> = keys.iter().map(|_| 1_000_000_000).collect();
+        let mut post = pre.clone();
+        post[0] -= self.fee_payer_cost.get();
+        TransactionMeta {
+            fee: self.fee_payer_cost.get(),
+            compute_units: 1_000,
+            account_keys: keys,
+            pre_balances: pre,
+            post_balances: post,
+        }
+    }
+}
+
+/// A clock the test sets.
+pub struct FixedClock(pub Cell<i64>);
+
+impl FixedClock {
+    /// Example: `let clock = FixedClock::at(1_796_591_400);`
+    pub fn at(unix_now: i64) -> Self {
+        FixedClock(Cell::new(unix_now))
+    }
+}
+
+impl ChainClock for FixedClock {
+    fn unix_now(&self) -> Result<i64, RpcError> {
+        Ok(self.0.get())
+    }
+}
+
+/// A waiter that returns at once.
+pub struct NoWait;
+
+impl Waiter for NoWait {
+    fn wait(&self, _duration: Duration) {}
+}
