@@ -14,13 +14,22 @@
 #
 # Keys, all git-ignored in .keys/ (mode 600): devnet-deployer.json (payer and upgrade
 # authority), mintbeam_feeds-keypair.json and mintbeam_predict-keypair.json (the program
-# ids, copied from target/deploy/ so that a clean build cannot lose them).
+# ids, copied from target/deploy/ so that a clean build cannot lose them), and
+# <program>-buffer.json, created here so that an interrupted upload resumes into the same
+# buffer instead of starting over (and no recovery phrase is ever printed).
 # The user's ~/.config/solana is never read: every call passes -C, --url and --keypair.
+#
+# A flaky public RPC (devnet, 2026-12-07: "Data writes to account failed: Max retries
+# exceeded" with CLI 3.1.10, then HTTP 429 rate limits) is survived by: more sign attempts
+# per write, a small priority fee, up to DEPLOY_ATTEMPTS runs that each resume the buffer,
+# retried reads, and --close-buffers to give the rent of a leftover buffer back.
 #
 # Usage: scripts/deploy-devnet.sh [--dry-run] [--url <devnet rpc>]
 #        scripts/deploy-devnet.sh --rehearsal --url http://127.0.0.1:<port> --payer <key>
-#   --dry-run    build and run every check, print the plan, send nothing.
-#   --rehearsal  target a local cluster (surfpool) with a throwaway payer.
+#        scripts/deploy-devnet.sh --close-buffers [--url <devnet rpc>]
+#   --dry-run        build and run every check, print the plan, send nothing.
+#   --rehearsal      target a local cluster (surfpool) with a throwaway payer.
+#   --close-buffers  close the buffers left in .keys/ by an interrupted upload, then exit.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck source=scripts/toolchain.sh
@@ -45,9 +54,16 @@ readonly WRITE_CHUNK_BYTES=900
 # Create buffer (2 signatures) and deploy (2 signatures), besides the writes.
 readonly FIXED_SIGNATURES=4
 readonly SIGNATURE_FEE_LAMPORTS=5000
+# Each run resumes the same buffer, so a retry only sends the writes that did not land.
+readonly DEPLOY_ATTEMPTS=5
+readonly READ_ATTEMPTS=4
+readonly MAX_SIGN_ATTEMPTS=50
+# Priority fee in micro-lamports per compute unit: about 1,000 lamports per write.
+readonly COMPUTE_UNIT_PRICE=5000
 
 DRY_RUN=0
 REHEARSAL=0
+CLOSE_BUFFERS=0
 URL="https://api.devnet.solana.com"
 PAYER="$DEPLOYER_KEY"
 PAYER_ADDRESS=""
@@ -61,6 +77,17 @@ die() {
 
 sol() {
     solana -C "$CLI_CONFIG" --url "$URL" --keypair "$PAYER" "$@"
+}
+
+# Read-only calls are retried: on 2026-12-07 the public devnet RPC let a getAccountInfo
+# for the pm-AMM time out after 30 s, and the dependency check called it missing.
+sol_read() {
+    local attempt
+    for attempt in $(seq 1 "$READ_ATTEMPTS"); do
+        sol "$@" && return 0
+        [ "$attempt" -lt "$READ_ATTEMPTS" ] && sleep 3
+    done
+    return 1
 }
 
 usage() {
@@ -79,8 +106,9 @@ parse_one() {
         --rehearsal) REHEARSAL=1 ;;
         --url) URL="$(require_value "$@")" && PARSED_COUNT=2 ;;
         --payer) PAYER="$(require_value "$@")" && PARSED_COUNT=2 ;;
+        --close-buffers) CLOSE_BUFFERS=1 ;;
         -h | --help) usage && exit 0 ;;
-        *) die "unknown argument '$1', expected --dry-run, --rehearsal, --url <rpc> or --payer <keypair>" ;;
+        *) die "unknown argument '$1', expected --dry-run, --rehearsal, --url <rpc>, --payer <keypair> or --close-buffers" ;;
     esac
 }
 
@@ -120,7 +148,7 @@ check_tools() {
 
 check_cluster() {
     local genesis
-    genesis="$(sol genesis-hash)" || die "cannot read the genesis hash from '$URL'"
+    genesis="$(sol_read genesis-hash)" || die "cannot read the genesis hash from '$URL'"
     echo "cluster:  $URL (genesis $genesis)"
     [ "$REHEARSAL" -eq 1 ] && echo "          REHEARSAL: local cluster, devnet guard skipped" && return 0
     [ "$genesis" = "$DEVNET_GENESIS" ] || die "genesis hash '$genesis' at '$URL', expected devnet's $DEVNET_GENESIS"
@@ -163,14 +191,14 @@ check_binary() {
 check_dependencies() {
     local id
     for id in $DEPENDENCIES; do
-        sol program show "$id" >/dev/null 2>&1 || die "program $id not found at '$URL', expected it deployed (the code calls it)"
+        sol_read program show "$id" >/dev/null 2>&1 || die "program $id not found at '$URL', expected it deployed (the code calls it)"
     done
     echo "depends:  pm-AMM, Metaplex, Pyth receiver and Wormhole receiver are deployed here"
 }
 
 program_action() {
     local id="$1" shown authority
-    if ! shown="$(sol program show "$id" 2>&1)"; then
+    if ! shown="$(sol_read program show "$id" 2>&1)"; then
         case "$shown" in *"Unable to find the account"*) echo "deploy" && return 0 ;; esac
         die "cannot read program $id at '$URL': $shown"
     fi
@@ -207,14 +235,30 @@ plan_program() {
 
 check_balance() {
     local balance
-    balance="$(sol balance --lamports "$PAYER_ADDRESS" | sed 's/ lamports$//')"
+    balance="$(sol_read balance --lamports "$PAYER_ADDRESS" | sed 's/ lamports$//')"
     echo "balance:  $balance lamports; estimate $ESTIMATE_LAMPORTS lamports (rent of both programs + write fees)"
     [ "$balance" -ge "$ESTIMATE_LAMPORTS" ] || die "payer $PAYER_ADDRESS holds $balance lamports, expected at least $ESTIMATE_LAMPORTS; top it up (faucet.solana.com, devnet)"
 }
 
+buffer_key() {
+    echo ".keys/$1-buffer.json"
+}
+
+# The buffer keypair of one program, created once and kept until its deploy succeeds.
+ensure_buffer_key() {
+    local key
+    key="$(buffer_key "$1")"
+    [ -f "$key" ] && return 0
+    (umask 077 && solana-keygen new --no-bip39-passphrase --silent --force -o "$key" >/dev/null)
+}
+
+deploy_flags() {
+    echo "--program-id .keys/$1-keypair.json --buffer $(buffer_key "$1") --upgrade-authority $PAYER" \
+        "--use-rpc --max-sign-attempts $MAX_SIGN_ATTEMPTS --with-compute-unit-price $COMPUTE_UNIT_PRICE"
+}
+
 deploy_command() {
-    echo "solana -C $CLI_CONFIG --url $URL --keypair $PAYER program deploy target/deploy/$1.so" \
-        "--program-id .keys/$1-keypair.json --upgrade-authority $PAYER --use-rpc"
+    echo "solana -C $CLI_CONFIG --url $URL --keypair $PAYER program deploy target/deploy/$1.so $(deploy_flags "$1")"
 }
 
 print_commands() {
@@ -224,9 +268,35 @@ print_commands() {
     done
 }
 
+deploy_once() {
+    # shellcheck disable=SC2046  # deploy_flags is a list of flags without spaces inside
+    sol program deploy "target/deploy/$1.so" $(deploy_flags "$1")
+}
+
+# Retry into the same buffer; the deploy consumes the buffer, so its key goes after success.
 deploy_program() {
-    sol program deploy "target/deploy/$1.so" --program-id ".keys/$1-keypair.json" \
-        --upgrade-authority "$PAYER" --use-rpc
+    local attempt
+    ensure_buffer_key "$1"
+    for attempt in $(seq 1 "$DEPLOY_ATTEMPTS"); do
+        echo "deploy:   $1 attempt $attempt of $DEPLOY_ATTEMPTS (resumes buffer $(solana-keygen pubkey "$(buffer_key "$1")"))"
+        deploy_once "$1" && rm -f "$(buffer_key "$1")" && return 0
+    done
+    die "$1 not deployed after $DEPLOY_ATTEMPTS attempts; rerun to resume, or run --close-buffers to get the buffer rent back"
+}
+
+# Close every buffer an interrupted upload left behind; rent goes back to the payer.
+close_buffers() {
+    local name key address
+    for name in $PROGRAMS; do
+        key="$(buffer_key "$name")"
+        [ -f "$key" ] || continue
+        address="$(solana-keygen pubkey "$key")"
+        if sol_read account "$address" >/dev/null 2>&1; then
+            sol program close "$address" --recipient "$PAYER_ADDRESS" --bypass-warning
+        fi
+        rm -f "$key"
+        echo "closed:   buffer $address of $name"
+    done
 }
 
 verify_program() {
@@ -234,7 +304,7 @@ verify_program() {
     id="$(declared_id "$name")"
     bytes="$(wc -c <"$so" | tr -d ' ')"
     dump_dir="$(mktemp -d)"
-    sol program dump "$id" "$dump_dir/$name.so" >/dev/null
+    sol_read program dump "$id" "$dump_dir/$name.so" >/dev/null
     local_hash="$(sha256_of <"$so")"
     remote_hash="$(head -c "$bytes" "$dump_dir/$name.so" | sha256_of)"
     rm -rf "$dump_dir"
@@ -267,6 +337,10 @@ deploy_all() {
 
 main() {
     parse_args "$@"
+    if [ "$CLOSE_BUFFERS" -eq 1 ]; then
+        check_options && check_tools && check_cluster && check_payer && close_buffers
+        return 0
+    fi
     run_checks
     print_commands
     [ "$DRY_RUN" -eq 1 ] && echo "dry run:  every check passed; nothing was sent" && return 0
