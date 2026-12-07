@@ -50,18 +50,20 @@ pub fn simulate_read(
     let simulation = rpc
         .simulate_transaction(&transaction)
         .map_err(|e| e.to_string())?;
-    let Some(error) = &simulation.error else {
-        return Ok(simulation);
-    };
-    let telling: Vec<&String> = simulation
-        .logs
-        .iter()
-        .filter(|line| line.contains("expected") || line.contains("Error"))
-        .collect();
-    Err(format!(
-        "read_price of {} would fail: {error} {telling:?}",
-        keys.feed
-    ))
+    match &simulation.error {
+        None => Ok(simulation),
+        Some(error) => Err(format!(
+            "read_price of {} would fail: {error} {:?}",
+            keys.feed,
+            telling_logs(&simulation.logs)
+        )),
+    }
+}
+
+/// The program log lines that explain a refusal (they name the expected shape).
+fn telling_logs(logs: &[String]) -> Vec<&String> {
+    let telling = |line: &&String| line.contains("expected") || line.contains("Error");
+    logs.iter().filter(telling).collect()
 }
 
 /// Decode `read_price`'s return data, restoring the trailing zero bytes the cluster trims.
@@ -89,13 +91,10 @@ fn reference_json(
     onchain: ObservedPrice,
     simulation: &Simulation,
 ) -> Result<Value, String> {
-    let reserves = &pool.reserves;
     Ok(json!({
         "symbol": entry.symbol, "feed": entry.address, "token_mint": entry.token_mint,
         "pool": entry.pool, "layout": entry.layout, "paired_mint": entry.paired_mint,
-        "reserves": {"token": reserves.token.to_string(), "paired": reserves.paired.to_string(),
-            "real_paired_liquidity": reserves.liquidity.to_string(),
-            "min_paired_reserve": entry.min_paired_reserve},
+        "reserves": reserves_json(pool, &entry.min_paired_reserve),
         "paired_price": price_json(pool_price(pool, UNIT_PRICE)?),
         "major_usd": price_json(major),
         "usd_price": decimal_text(onchain.price, onchain.expo),
@@ -104,6 +103,12 @@ fn reference_json(
         "slot": simulation.slot,
         "sent": false,
     }))
+}
+
+fn reserves_json(pool: &FoundPool, floor: &str) -> Value {
+    let reserves = &pool.reserves;
+    json!({"token": reserves.token.to_string(), "paired": reserves.paired.to_string(),
+        "real_paired_liquidity": reserves.liquidity.to_string(), "min_paired_reserve": floor})
 }
 
 #[cfg(test)]
@@ -131,6 +136,18 @@ mod tests {
             observed_from_return(Some(&bytes[..end])).unwrap(),
             observed()
         );
+    }
+
+    #[test]
+    fn only_the_log_lines_that_explain_a_refusal_are_kept() {
+        let logs: Vec<String> = [
+            "Program log: Instruction: ReadPrice",
+            "Program log: {\"rejected\":\"age=75, expected age <= 60\"}",
+            "Program log: AnchorError occurred. Error Code: StalePrice.",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(telling_logs(&logs), vec![&logs[1], &logs[2]]);
     }
 
     #[test]

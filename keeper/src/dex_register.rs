@@ -88,19 +88,9 @@ pub fn describe_dex_feed(
     major_price: &Pubkey,
 ) -> Result<DexFeedEntry, String> {
     let dex = dex_of(feed, config)?;
-    let pool: FoundPool = fetch_pool(
-        rpc,
-        dex.layout,
-        &dex.pool,
-        &config.asset_mint,
-        &dex.paired_mint,
-    )?
-    .ok_or_else(|| {
-        format!(
-            "pool {} absent, expected feed {feed}'s registered pool",
-            dex.pool
-        )
-    })?;
+    let (token, paired) = (&config.asset_mint, &dex.paired_mint);
+    let missing = || format!("pool {} absent, expected feed {feed}'s pool", dex.pool);
+    let pool = fetch_pool(rpc, dex.layout, &dex.pool, token, paired)?.ok_or_else(missing)?;
     dex_feed_entry(feed, config, &pool.vaults, major_price)
 }
 
@@ -113,21 +103,21 @@ fn send_registration(
     let pool: FoundPool = deepest_pool(rpc, request)?;
     check_floor(request.floor, pool.reserves.liquidity)?;
     check_registration_major(rpc, &major_feed, &pool.paired)?;
-    let params = DexRegistration {
+    let authority = sender.payer();
+    let accounts = registration_accounts(&pool, major_feed);
+    let ix = register_dex_ix(&authority, &accounts, registration(request, &pool));
+    sender
+        .send(&[ix], &[], &[authority])
+        .map_err(|e| format!("register_dex_feed for {}: {e}", request.token))
+}
+
+fn registration(request: &DexFeedRequest, pool: &FoundPool) -> DexRegistration {
+    DexRegistration {
         symbol: request.symbol,
         layout: pool.layout,
         limits: FEED_LIMITS,
         min_paired_reserve: request.floor,
-    };
-    let authority = sender.payer();
-    let ix = register_dex_ix(
-        &authority,
-        &registration_accounts(&pool, major_feed),
-        params,
-    );
-    sender
-        .send(&[ix], &[], &[authority])
-        .map_err(|e| format!("register_dex_feed for {}: {e}", request.token))
+    }
 }
 
 fn deepest_pool(rpc: &dyn SolanaRpc, request: &DexFeedRequest) -> Result<FoundPool, String> {

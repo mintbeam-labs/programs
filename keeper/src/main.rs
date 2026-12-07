@@ -1,7 +1,7 @@
 //! `mintbeam-keeper setup|run`: wiring only. Every decision lives in the library and is
 //! unit tested there. JSON action lines go to stdout; plain progress text to stderr.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use mintbeam_keeper::action_log::{ActionLog, JsonLinesLog};
@@ -23,6 +23,7 @@ use mintbeam_keeper::round_executor::RoundExecutor;
 use mintbeam_keeper::round_runner::RoundRunner;
 use mintbeam_keeper::round_snapshot::SnapshotReader;
 use mintbeam_keeper::setup_runner::run_setup;
+use serde_json::Value;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
@@ -100,20 +101,24 @@ fn setup(
 ) -> Result<(), String> {
     let sender = TransactionSender::new(rpc, &ThreadWaiter, keeper);
     let targets = run_setup(rpc, &sender, keeper, &args.series, log)?;
-    let name = if cluster == ClusterKind::Devnet {
-        "devnet"
-    } else {
-        "rehearsal"
+    let name = match cluster {
+        ClusterKind::Devnet => "devnet",
+        ClusterKind::Rehearsal => "rehearsal",
     };
     let content = deployment_json(name, genesis, &targets);
-    let Some(path) = setup_file(args, cluster) else {
-        let text = serde_json::to_string_pretty(&content).unwrap_or_default();
-        eprintln!("{text}");
-        return Ok(());
-    };
+    match setup_file(args, cluster) {
+        Some(path) => write_setup_file(&path, content),
+        None => Ok(eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&content).unwrap_or_default()
+        )),
+    }
+}
+
+fn write_setup_file(path: &Path, content: Value) -> Result<(), String> {
     // A rerun of setup must not drop the DEX feeds `register-dex` recorded.
-    let previous = read_deployment(&path).ok();
-    write_deployment(&path, &keep_dex_feeds(content, previous.as_ref()))
+    let previous = read_deployment(path).ok();
+    write_deployment(path, &keep_dex_feeds(content, previous.as_ref()))
         .map(|_| eprintln!("written:  {}", path.display()))
 }
 

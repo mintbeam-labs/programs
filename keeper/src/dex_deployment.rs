@@ -91,6 +91,10 @@ pub fn dex_feed_entry(
     })
 }
 
+fn parse_keys(texts: &[String]) -> Result<Vec<Pubkey>, String> {
+    texts.iter().map(|text| parse_key(text)).collect()
+}
+
 fn texts(keys: &[Pubkey]) -> Vec<String> {
     keys.iter().map(ToString::to_string).collect()
 }
@@ -99,17 +103,12 @@ impl DexFeedEntry {
     /// Parse the entry's addresses. Example: `read_dex_ix(&keys.feed, &keys.accounts, &keys.major_price)`.
     pub fn read_keys(&self) -> Result<DexReadKeys, String> {
         let (layout, pool) = parse_pool(&format!("{}:{}", self.layout, self.pool))?;
-        let vaults: Vec<Pubkey> = self
-            .vaults
-            .iter()
-            .map(|v| parse_key(v))
-            .collect::<Result<_, _>>()?;
         let accounts = DexAccounts {
             pool,
             token: parse_key(&self.token_mint)?,
             paired: parse_key(&self.paired_mint)?,
             major: parse_key(&self.major_feed)?,
-            vaults,
+            vaults: parse_keys(&self.vaults)?,
         };
         Ok(DexReadKeys {
             feed: parse_key(&self.address)?,

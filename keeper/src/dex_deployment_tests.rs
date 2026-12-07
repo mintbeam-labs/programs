@@ -145,3 +145,12 @@ fn the_major_is_the_setup_feed_bound_to_the_paired_mint() {
         .contains("eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a"));
     assert!(major_feed_for(&content, &Pubkey::default()).is_err());
 }
+
+#[test]
+fn vault_texts_parse_in_order_and_a_bad_one_is_named() {
+    let keys = [Pubkey::new_unique(), Pubkey::new_unique()];
+    let texts: Vec<String> = keys.iter().map(Pubkey::to_string).collect();
+    assert_eq!(parse_keys(&texts).unwrap(), keys.to_vec());
+    let bad = vec![texts[0].clone(), "not-a-key".to_string()];
+    assert!(parse_keys(&bad).unwrap_err().contains("not-a-key"));
+}
