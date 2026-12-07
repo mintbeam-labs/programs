@@ -79,6 +79,20 @@ sol() {
     solana -C "$CLI_CONFIG" --url "$URL" --keypair "$PAYER" "$@"
 }
 
+# The URL as printed: scheme and host only, since a private RPC URL may carry a key.
+shown_url() {
+    local rest="${URL#*://}" authority
+    authority="${rest%%[/?#]*}"
+    echo "${URL%%://*}://${authority##*@}"
+}
+
+# Filter CLI output so the full URL never reaches the terminal or a log.
+redact_url() {
+    local line shown
+    shown="$(shown_url)"
+    while IFS= read -r line; do printf '%s\n' "${line//"$URL"/$shown}"; done
+}
+
 # Read-only calls are retried: on 2026-12-07 the public devnet RPC let a getAccountInfo
 # for the pm-AMM time out after 30 s, and the dependency check called it missing.
 sol_read() {
@@ -128,12 +142,12 @@ is_local_url() {
 
 check_options() {
     if [ "$REHEARSAL" -eq 1 ]; then
-        is_local_url "$URL" || die "--rehearsal needs a local RPC, got '$URL', expected http://127.0.0.1:<port>"
+        is_local_url "$URL" || die "--rehearsal needs a local RPC, got '$(shown_url)', expected http://127.0.0.1:<port>"
         return 0
     fi
     [ "$PAYER" = "$DEPLOYER_KEY" ] || die "--payer '$PAYER' is for --rehearsal only, expected devnet to be paid by $DEPLOYER_KEY"
     if is_local_url "$URL"; then
-        die "'$URL' is a local cluster, expected a devnet RPC; add --rehearsal to target it"
+        die "'$(shown_url)' is a local cluster, expected a devnet RPC; add --rehearsal to target it"
     fi
 }
 
@@ -148,10 +162,10 @@ check_tools() {
 
 check_cluster() {
     local genesis
-    genesis="$(sol_read genesis-hash)" || die "cannot read the genesis hash from '$URL'"
-    echo "cluster:  $URL (genesis $genesis)"
+    genesis="$(sol_read genesis-hash 2>/dev/null)" || die "cannot read the genesis hash from '$(shown_url)'"
+    echo "cluster:  $(shown_url) (genesis $genesis)"
     [ "$REHEARSAL" -eq 1 ] && echo "          REHEARSAL: local cluster, devnet guard skipped" && return 0
-    [ "$genesis" = "$DEVNET_GENESIS" ] || die "genesis hash '$genesis' at '$URL', expected devnet's $DEVNET_GENESIS"
+    [ "$genesis" = "$DEVNET_GENESIS" ] || die "genesis hash '$genesis' at '$(shown_url)', expected devnet's $DEVNET_GENESIS"
 }
 
 check_payer() {
@@ -191,16 +205,16 @@ check_binary() {
 check_dependencies() {
     local id
     for id in $DEPENDENCIES; do
-        sol_read program show "$id" >/dev/null 2>&1 || die "program $id not found at '$URL', expected it deployed (the code calls it)"
+        sol_read program show "$id" >/dev/null 2>&1 || die "program $id not found at '$(shown_url)', expected it deployed (the code calls it)"
     done
     echo "depends:  pm-AMM, Metaplex, Pyth receiver and Wormhole receiver are deployed here"
 }
 
 program_action() {
     local id="$1" shown authority
-    if ! shown="$(sol_read program show "$id" 2>&1)"; then
+    if ! shown="$(sol_read program show "$id" 2>&1 | redact_url)"; then
         case "$shown" in *"Unable to find the account"*) echo "deploy" && return 0 ;; esac
-        die "cannot read program $id at '$URL': $shown"
+        die "cannot read program $id at '$(shown_url)': $shown"
     fi
     authority="$(printf '%s\n' "$shown" | sed -n 's/^Authority: //p')"
     [ "$authority" = "$PAYER_ADDRESS" ] || die "program $id exists with upgrade authority '$authority', expected $PAYER_ADDRESS"
@@ -235,7 +249,8 @@ plan_program() {
 
 check_balance() {
     local balance
-    balance="$(sol_read balance --lamports "$PAYER_ADDRESS" | sed 's/ lamports$//')"
+    balance="$(sol_read balance --lamports "$PAYER_ADDRESS" 2>/dev/null | sed 's/ lamports$//')" ||
+        die "cannot read the balance of $PAYER_ADDRESS at '$(shown_url)'"
     echo "balance:  $balance lamports; estimate $ESTIMATE_LAMPORTS lamports (rent of both programs + write fees)"
     [ "$balance" -ge "$ESTIMATE_LAMPORTS" ] || die "payer $PAYER_ADDRESS holds $balance lamports, expected at least $ESTIMATE_LAMPORTS; top it up (faucet.solana.com, devnet)"
 }
@@ -258,7 +273,7 @@ deploy_flags() {
 }
 
 deploy_command() {
-    echo "solana -C $CLI_CONFIG --url $URL --keypair $PAYER program deploy target/deploy/$1.so $(deploy_flags "$1")"
+    echo "solana -C $CLI_CONFIG --url $(shown_url) --keypair $PAYER program deploy target/deploy/$1.so $(deploy_flags "$1")"
 }
 
 print_commands() {
@@ -270,7 +285,7 @@ print_commands() {
 
 deploy_once() {
     # shellcheck disable=SC2046  # deploy_flags is a list of flags without spaces inside
-    sol program deploy "target/deploy/$1.so" $(deploy_flags "$1")
+    sol program deploy "target/deploy/$1.so" $(deploy_flags "$1") 2>&1 | redact_url
 }
 
 # Retry into the same buffer; the deploy consumes the buffer, so its key goes after success.
@@ -292,7 +307,7 @@ close_buffers() {
         [ -f "$key" ] || continue
         address="$(solana-keygen pubkey "$key")"
         if sol_read account "$address" >/dev/null 2>&1; then
-            sol program close "$address" --recipient "$PAYER_ADDRESS" --bypass-warning
+            sol program close "$address" --recipient "$PAYER_ADDRESS" --bypass-warning 2>&1 | redact_url
         fi
         rm -f "$key"
         echo "closed:   buffer $address of $name"
@@ -304,7 +319,7 @@ verify_program() {
     id="$(declared_id "$name")"
     bytes="$(wc -c <"$so" | tr -d ' ')"
     dump_dir="$(mktemp -d)"
-    sol_read program dump "$id" "$dump_dir/$name.so" >/dev/null
+    sol_read program dump "$id" "$dump_dir/$name.so" 2>&1 >/dev/null | redact_url >&2
     local_hash="$(sha256_of <"$so")"
     remote_hash="$(head -c "$bytes" "$dump_dir/$name.so" | sha256_of)"
     rm -rf "$dump_dir"
@@ -332,7 +347,7 @@ deploy_all() {
         deploy_program "$name"
         verify_program "$name"
     done
-    sol balance --lamports "$PAYER_ADDRESS" | sed 's/^/balance:  after deploy /'
+    sol_read balance --lamports "$PAYER_ADDRESS" 2>/dev/null | sed 's/^/balance:  after deploy /'
 }
 
 main() {
