@@ -11,6 +11,7 @@ pub mod boundary_fetch;
 pub mod chain;
 pub mod cluster_guard;
 pub mod config;
+pub mod deployment_file;
 pub mod feed_id;
 pub mod hermes_client;
 pub mod hermes_response;
@@ -23,6 +24,8 @@ pub mod round_planner;
 pub mod round_runner;
 pub mod round_snapshot;
 pub mod round_transactions;
+pub mod setup;
+pub mod setup_runner;
 pub mod signed_payload;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
