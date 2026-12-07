@@ -139,6 +139,81 @@ This validates discovery, major binding and floor, then returns an **unsigned
 transaction** in base64 plus the new feed address. It sends nothing and reads
 no keypair. The recent blockhash expires; sign promptly or rebuild.
 
+### Registering and reading through the keeper
+
+```sh
+mintbeam-keeper register-dex <MINT> --url <RPC> --keypair <FILE> \
+  --symbol LUCY/USD --floor 25000000000 \
+  [--paired <MINT>] [--pool LAYOUT:ADDRESS] [--major-price <ACCOUNT>] \
+  [--deployments <FILE>] [--rehearsal]
+```
+
+`register-dex` **sends**. It first runs the keeper's cluster guard (devnet by
+genesis hash, or a loopback fork with `--rehearsal`; mainnet is always refused)
+and requires the deployments file to record the same genesis hash. The major
+feed is the file's registered Pyth feed bound to the paired mint (SOL/USD for
+wrapped SOL). It selects the deepest validated pool, checks the floor and the
+major, signs `register_dex_feed` with `--keypair` as authority and payer, and
+waits for finalization. It then reads the feed back from the chain and writes
+its entry into the file's `dex_feeds` list: `deployments/devnet.json` by
+default, while a fork must name its own file with `--deployments`. A rerun for
+an existing feed sends nothing and rewrites the same entry; a symbol that
+already prices another token is refused. `setup` keeps `dex_feeds` when it
+rewrites the file, and a file without the list reads as an empty one.
+
+```sh
+mintbeam-keeper read-dex LUCY/USD --url <RPC> [--deployments <FILE>]
+```
+
+`read-dex` signs and sends nothing. It simulates `read_price` with exactly the
+entry's `read_accounts` (`sigVerify: false`, `replaceRecentBlockhash: true`,
+fee payer the file's `keeper`, never charged) and prints one JSON object:
+`symbol`, `feed`, `token_mint`, `pool`, `layout`, `reserves` (token, paired,
+real paired liquidity, floor), `paired_price` (token price in the paired asset),
+`major_usd` (the major's stored Pyth price), `usd_price` (the on-chain return
+value as an exact decimal string), `onchain` (that return value as mantissa,
+exponent, confidence and publish time), `compute_units` and `slot`. Reserves and
+the major are read with the same decoders in a separate request, so their slot
+can differ slightly from the simulation's. Every price object also carries an
+exact `decimal` string.
+
+A `dex_feeds` entry (fork example):
+
+```json
+{
+  "symbol": "LUCY/USD",
+  "address": "7qaqhUsAnmFU711r33WhibSSYgy6h8kuApBNfTLUXEEF",
+  "token_mint": "J3YGucjN813yWeCER9FNKZhy8yLstFhitMn8CbAgpump",
+  "token_decimals": 6,
+  "pool": "9oWeideRd9yfyCfXQ5pcS6JSiMFoz9DwncLGC475ESEV",
+  "layout": "pump-swap",
+  "paired_mint": "So11111111111111111111111111111111111111112",
+  "paired_decimals": 9,
+  "major_feed": "AMzA3hevg8zahgpqU1CGSErD7QgGmpQzsckR4QscpEQk",
+  "major_price_account": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+  "vaults": ["84GpEb8t9SCJ1Huz7JME1aRmErpb3e8mDtunbakCiQkU",
+             "C7xUCTtV3M2Ycq8ihh6vxE3LpdsytR8MbRg9qFCopnvS"],
+  "min_paired_reserve": "25000000000",
+  "max_price_age_secs": 60,
+  "max_confidence_bps": 50,
+  "read_accounts": ["7qaqhUsAnmFU711r33WhibSSYgy6h8kuApBNfTLUXEEF",
+                    "9oWeideRd9yfyCfXQ5pcS6JSiMFoz9DwncLGC475ESEV",
+                    "AMzA3hevg8zahgpqU1CGSErD7QgGmpQzsckR4QscpEQk",
+                    "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+                    "84GpEb8t9SCJ1Huz7JME1aRmErpb3e8mDtunbakCiQkU",
+                    "C7xUCTtV3M2Ycq8ihh6vxE3LpdsytR8MbRg9qFCopnvS"]
+}
+```
+
+A client reproduces the read without discovery: one instruction to
+`mintbeam_feeds` with data `76793355df75d17c` (the Anchor `read_price`
+discriminator) and `read_accounts` in order, all read-only and unsigned; simulate
+it as above; decode the base64 `returnData` as `ObservedPrice`: `price` i64,
+`conf` u64, `expo` i32, `publish_time` i64, `prev_publish_time` i64, all
+little-endian, 36 bytes. The cluster trims trailing zero bytes from return
+data, so pad it with zeros to 36 bytes first. USD = `price × 10^expo`
+(`expo` is −12).
+
 ## Local fork example
 
 `keeper/examples/dex_fork.rs` accepts only bare loopback RPC URLs. After loading
