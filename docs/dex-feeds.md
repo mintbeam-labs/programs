@@ -234,8 +234,27 @@ It registers SOL/USD and two real tokens, reads each pool through `read_price`,
 and prints reserves, token/SOL, SOL/USD, the on-chain USD return value and
 compute units. Pyth is read from the forked public account; no price is posted.
 The hardcoded curve may eventually graduate; update the example's active
-token then. Surfpool lazily caches accounts, so restart or refresh a long-lived
-fork if its Pyth account has become stale.
+token then.
+
+A long-lived fork does not keep the public SOL/USD account fresh by itself:
+surfpool serves the first copy it fetched, and its clock drifts behind wall
+time, so a just-published price reads as dated in the future. A fork that serves
+DEX feeds for longer than a minute needs a helper that keeps the clock near wall
+time (`surfnet_timeTravel`) and copies SOL/USD and every pool and vault from
+mainnet every few seconds (`surfnet_setAccount`). `surfnet_streamAccount` is
+not a substitute: with it, simulations intermittently saw the account as
+missing. Mainnet updates that account about every 50–55 s, which leaves only a
+few seconds of slack against a 60 s maximum age.
+
+## Devnet
+
+pump.fun and PumpSwap run on devnet at the mainnet program ids the decoders
+pin, and the public SOL/USD account there is kept fresh (observed ages 4–18 s),
+so DEX feeds work there without posting a price; a pump-swap feed has been
+registered and read on devnet (`deployments/devnet.json`).
+Raydium CPMM runs on devnet under a different program id, so `raydium-cpmm`
+pools are not readable there. Devnet tokens have little real liquidity; choose
+the floor from `find-pool`'s `real_paired_liquidity`.
 
 ## Client layout migration
 
