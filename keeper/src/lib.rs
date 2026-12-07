@@ -17,6 +17,7 @@ pub mod instructions;
 pub mod posting_keys;
 pub mod round_planner;
 pub mod round_snapshot;
+pub mod round_transactions;
 pub mod signed_payload;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
