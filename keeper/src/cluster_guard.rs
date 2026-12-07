@@ -23,21 +23,23 @@ pub fn is_local_url(url: &str) -> bool {
 /// Accept devnet, or a local URL with `rehearsal`; refuse mainnet always.
 ///
 /// Example: `check_cluster("https://api.devnet.solana.com", DEVNET_GENESIS, false) == Ok(ClusterKind::Devnet)`.
-pub fn check_cluster(url: &str, genesis: &str, rehearsal: bool) -> Result<ClusterKind, String> {
+pub fn check_cluster(raw_url: &str, genesis: &str, rehearsal: bool) -> Result<ClusterKind, String> {
+    // Messages name only scheme and host: a private RPC URL may carry an API key.
+    let url = crate::chain::http_rpc::endpoint_label(raw_url);
     if genesis == MAINNET_GENESIS {
         return Err(format!(
             "'{url}' reports mainnet's genesis hash {genesis}; the keeper never writes to mainnet"
         ));
     }
     if rehearsal {
-        return match is_local_url(url) {
+        return match is_local_url(raw_url) {
             true => Ok(ClusterKind::Rehearsal),
             false => Err(format!(
                 "--rehearsal needs a local RPC, got '{url}', expected http://127.0.0.1:<port>"
             )),
         };
     }
-    if is_local_url(url) {
+    if is_local_url(raw_url) {
         return Err(format!(
             "'{url}' is a local cluster, expected a devnet RPC; add --rehearsal to target it"
         ));
@@ -56,6 +58,18 @@ mod tests {
 
     const LOCAL: &str = "http://127.0.0.1:18899";
     const DEVNET: &str = "https://api.devnet.solana.com";
+
+    #[test]
+    fn errors_never_show_the_path_or_query_of_the_url() {
+        let url = "https://rpc.example.com/v1/k3y?api-key=s3cret";
+        let error = check_cluster(url, MAINNET_GENESIS, false).unwrap_err();
+        assert!(
+            error.contains("https://rpc.example.com")
+                && !error.contains("s3cret")
+                && !error.contains("k3y"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn devnet_is_accepted_by_its_genesis_hash() {

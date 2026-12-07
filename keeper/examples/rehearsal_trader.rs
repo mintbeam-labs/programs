@@ -57,7 +57,8 @@ fn trader_main(args: &[String]) -> Result<(), String> {
     let url = flag(args, "--url")?;
     if !is_local_url(url) {
         return Err(format!(
-            "url '{url}' is not local, expected a rehearsal fork on 127.0.0.1 or localhost"
+            "url '{}' is not local, expected a rehearsal fork on 127.0.0.1 or localhost",
+            mintbeam_keeper::chain::http_rpc::endpoint_label(url)
         ));
     }
     let keeper = load_keypair(std::path::Path::new(flag(args, "--keypair")?))?;
