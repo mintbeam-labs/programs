@@ -1,0 +1,15 @@
+#!/bin/sh
+# cargo-build-sbf otherwise unlinks other Solana rustup toolchains, racing builds
+# in other worktrees (anza-xyz/cargo-build-sbf v4.6.0, link_solana_toolchain).
+# Use the cached compiler directly; keep Anchor's separate host/IDL build on rustup.
+set -eu
+ROOT="$(CDPATH='' cd -- "$(dirname "$0")/../.." && pwd)"
+. "$ROOT/scripts/toolchain.sh"
+PLATFORM_RUST="$HOME/.cache/solana/$PLATFORM_TOOLS_VERSION/platform-tools/rust/bin"
+[ -x "$PLATFORM_RUST/rustc" ] || toolchain_die \
+    "platform-tools $PLATFORM_TOOLS_VERSION missing at $PLATFORM_RUST; download platform-tools-<os>-<arch>.tar.bz2 from https://github.com/anza-xyz/platform-tools/releases/tag/$PLATFORM_TOOLS_VERSION into its platform-tools directory"
+PATH="$PLATFORM_RUST:$PATH"
+export PATH
+[ "${1:-}" != build-sbf ] || shift
+exec "$CARGO_BUILD_SBF_HOME/$CARGO_BUILD_SBF_VERSION/bin/cargo-build-sbf" \
+    --no-rustup-override --skip-tools-install "$@"

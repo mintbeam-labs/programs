@@ -148,7 +148,7 @@ build_release() {
     local log
     log="$(mktemp)"
     echo "build:    anchor build --arch $SBPF_ARCH (release: no test features)"
-    "$ANCHOR" build --arch "$SBPF_ARCH" >"$log" 2>&1 || die "anchor build --arch $SBPF_ARCH failed (exit $?), log in $log"
+    "$ANCHOR" build --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION" >"$log" 2>&1 || die "anchor build --arch $SBPF_ARCH failed (exit $?), log in $log"
     rm -f "$log"
 }
 

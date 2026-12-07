@@ -10,6 +10,7 @@ target/
 .anchor/
 test-ledger/
 node_modules/
+__pycache__/
 
 # Third-party source cloned for reading only; upstream and commits are in vendor/README.md
 vendor/*/

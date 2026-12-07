@@ -21,6 +21,7 @@ set -eu
 cd "$(dirname "$0")/.."
 . scripts/toolchain.sh
 use_pinned_toolchain
+python3 -m unittest discover -s scripts -p 'test_*.py'
 
 TEST_OUT=target/test-sbf
 
@@ -35,7 +36,7 @@ build_test_binaries() {
 build_release_programs() {
     # anchor passes its own --tools-version; use_pinned_toolchain checks that the
     # pinned cargo-build-sbf defaults to $PLATFORM_TOOLS_VERSION.
-    "$ANCHOR" build --arch "$SBPF_ARCH"
+    "$ANCHOR" build --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION"
 }
 
 run_tests() {

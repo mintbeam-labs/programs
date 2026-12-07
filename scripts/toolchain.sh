@@ -1,7 +1,7 @@
 # shellcheck shell=sh disable=SC2034  # sourced: the callers read these variables
 # The one place that names the toolchain. scripts/test.sh and scripts/deploy-devnet.sh
 # source this file and call `use_pinned_toolchain`, which puts the pinned Solana CLI and
-# cargo-build-sbf first on PATH and points $ANCHOR at the pinned anchor-cli. Nothing global
+# isolated cargo-build-sbf launcher first on PATH and points $ANCHOR at anchor-cli. Nothing global
 # is switched: no `agave-install init`, no `avm use`, no edit of ~/.config/solana.
 #
 # Rust for host builds is pinned in rust-toolchain.toml (rustup reads only that file) and
@@ -41,11 +41,11 @@ require_pinned_tools() {
         "install it with: cargo install cargo-build-sbf --version $CARGO_BUILD_SBF_VERSION --locked --root $CARGO_BUILD_SBF_HOME/$CARGO_BUILD_SBF_VERSION"
     [ -x "$ANCHOR" ] || toolchain_die "anchor-cli $ANCHOR_VERSION missing at $ANCHOR;" \
         "download anchor-$ANCHOR_VERSION-<target> from https://github.com/otter-sec/anchor/releases/tag/v$ANCHOR_VERSION" \
-        "to that path (avm's own source), or run 'avm install $ANCHOR_VERSION' and then 'avm use' your previous version"
+        "to that path (avm's own source); do not run avm use or change the active version"
 }
 
-# rust-toolchain.toml, the anchor-lang pin in Cargo.toml and cargo-build-sbf's default
-# platform-tools (what `anchor build` gets) must agree with this file.
+# rust-toolchain.toml, the anchor-lang pin and the builder's platform-tools default
+# must agree with this file. Anchor also receives --tools-version explicitly.
 check_pins() {
     "$SBF_BIN/cargo-build-sbf" --version | grep -q "^Default platform-tools: $PLATFORM_TOOLS_VERSION$" ||
         toolchain_die "cargo-build-sbf $CARGO_BUILD_SBF_VERSION does not default to platform-tools $PLATFORM_TOOLS_VERSION, expected the pair named in scripts/toolchain.sh"
@@ -62,6 +62,6 @@ use_pinned_toolchain() {
     ANCHOR="$ANCHOR_BIN_DIR/anchor-$ANCHOR_VERSION"
     require_pinned_tools
     check_pins
-    PATH="$SBF_BIN:$SOLANA_BIN:$PATH"
+    PATH="$PWD/scripts/bin:$SOLANA_BIN:$SBF_BIN:$PATH"
     export PATH
 }
