@@ -101,9 +101,45 @@ pub fn update_url(base_url: &str, feed: &FeedId, publish_time: i64) -> String {
     )
 }
 
+/// Serves saved Hermes bodies by publish time and answers 404 for any other time.
+/// A named fake for tests: no network.
+#[derive(Default)]
+pub struct FixtureHermes {
+    bodies: std::collections::HashMap<i64, String>,
+    pub requests: std::cell::Cell<usize>,
+}
+
+impl FixtureHermes {
+    /// Example: `FixtureHermes::default().with(1_796_591_400, body)`.
+    pub fn with(mut self, publish_time: i64, body: &str) -> Self {
+        self.bodies.insert(publish_time, body.to_string());
+        self
+    }
+}
+
+impl HermesClient for FixtureHermes {
+    fn update_at(&self, feed: &FeedId, publish_time: i64) -> Result<String, FetchError> {
+        self.requests.set(self.requests.get() + 1);
+        let url = update_url("fixture:", feed, publish_time);
+        self.bodies
+            .get(&publish_time)
+            .cloned()
+            .ok_or(FetchError::Status { code: 404, url })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fixture_client_serves_saved_bodies_and_404s_the_rest() {
+        let client = FixtureHermes::default().with(10, "{}");
+        assert_eq!(client.update_at(&FeedId([0; 32]), 10), Ok("{}".to_string()));
+        let missing = client.update_at(&FeedId([0; 32]), 11).unwrap_err();
+        assert!(matches!(missing, FetchError::Status { code: 404, .. }));
+        assert_eq!(client.requests.get(), 2);
+    }
 
     #[test]
     fn the_update_url_names_time_feed_and_encoding() {
