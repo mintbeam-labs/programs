@@ -9,15 +9,15 @@ use solana_keypair::Keypair;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
 
-use super::{RpcError, SignatureState, SolanaRpc, TransactionMeta, Waiter};
+use super::{RecentBlockhash, RpcError, SignatureState, SolanaRpc, TransactionMeta, Waiter};
 
-/// Status polls before a sent transaction counts as unconfirmed (about 45 s).
-const CONFIRMATION_POLLS: u32 = 90;
-/// Polls for the confirmed transaction's meta (some nodes serve it a little later).
+/// Safety cap on status polls (about 2 minutes); expiry normally ends the wait first.
+const MAX_STATUS_POLLS: u32 = 240;
+/// Polls for the finalized transaction's meta (some nodes serve it a little later).
 const META_POLLS: u32 = 20;
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-/// What one confirmed transaction did, measured from the cluster's own record.
+/// What one finalized transaction did, measured from the cluster's own record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SentTransaction {
     pub signature: String,
@@ -34,7 +34,9 @@ pub enum SendError {
     Refused(RpcError),
     /// Landed and failed.
     Failed { signature: String, detail: String },
-    /// Sent but not confirmed within the polling window; it may still land.
+    /// Its blockhash expired before it landed: it never will, so a retry is safe.
+    Expired { signature: String },
+    /// Still pending when the polling cap ran out; it may still land.
     Unconfirmed { signature: String },
 }
 
@@ -44,6 +46,9 @@ impl fmt::Display for SendError {
             SendError::Refused(error) => write!(formatter, "refused: {error}"),
             SendError::Failed { signature, detail } => {
                 write!(formatter, "failed {signature}: {detail}")
+            }
+            SendError::Expired { signature } => {
+                write!(formatter, "expired before landing {signature}")
             }
             SendError::Unconfirmed { signature } => write!(formatter, "unconfirmed {signature}"),
         }
@@ -77,12 +82,13 @@ impl<'a> TransactionSender<'a> {
         extra_signers: &[&Keypair],
         watched: &[Pubkey],
     ) -> Result<SentTransaction, SendError> {
-        let transaction = self.sign(instructions, extra_signers)?;
+        let blockhash = self.rpc.latest_blockhash().map_err(SendError::Refused)?;
+        let transaction = self.sign(instructions, extra_signers, &blockhash);
         let signature = self
             .rpc
             .send_transaction(&transaction)
             .map_err(SendError::Refused)?;
-        self.confirm(&signature)?;
+        self.await_finalized(&signature, blockhash.last_valid_block_height)?;
         let meta = self.meta(&signature)?;
         Ok(SentTransaction {
             compute_units: meta.compute_units,
@@ -96,32 +102,53 @@ impl<'a> TransactionSender<'a> {
         &self,
         instructions: &[Instruction],
         extra: &[&Keypair],
-    ) -> Result<Transaction, SendError> {
-        let blockhash = self.rpc.latest_blockhash().map_err(SendError::Refused)?;
+        blockhash: &RecentBlockhash,
+    ) -> Transaction {
         let mut signers: Vec<&Keypair> = vec![self.payer];
         signers.extend_from_slice(extra);
         let payer = self.payer.pubkey();
-        Ok(Transaction::new_signed_with_payer(
-            instructions,
-            Some(&payer),
-            &signers,
-            blockhash,
-        ))
+        Transaction::new_signed_with_payer(instructions, Some(&payer), &signers, blockhash.hash)
     }
 
-    fn confirm(&self, signature: &str) -> Result<(), SendError> {
-        for _ in 0..CONFIRMATION_POLLS {
-            match self.rpc.signature_state(signature) {
-                Ok(SignatureState::Confirmed) => return Ok(()),
-                Ok(SignatureState::Failed(detail)) => {
-                    let signature = signature.to_string();
-                    return Err(SendError::Failed { signature, detail });
-                }
-                _ => self.waiter.wait(POLL_INTERVAL),
+    /// Wait until the transaction is finalized, fails, or can no longer land.
+    fn await_finalized(
+        &self,
+        signature: &str,
+        last_valid_block_height: u64,
+    ) -> Result<(), SendError> {
+        for _ in 0..MAX_STATUS_POLLS {
+            if let Some(outcome) = self.landed(signature) {
+                return outcome;
             }
+            if self.expired(last_valid_block_height) {
+                // The status read above may predate a landing in the last valid block.
+                let expired = Err(SendError::Expired {
+                    signature: signature.to_string(),
+                });
+                return self.landed(signature).unwrap_or(expired);
+            }
+            self.waiter.wait(POLL_INTERVAL);
         }
-        let signature = signature.to_string();
-        Err(SendError::Unconfirmed { signature })
+        Err(SendError::Unconfirmed {
+            signature: signature.to_string(),
+        })
+    }
+
+    /// `Some` once the cluster has finalized the transaction or recorded its failure.
+    fn landed(&self, signature: &str) -> Option<Result<(), SendError>> {
+        match self.rpc.signature_state(signature) {
+            Ok(SignatureState::Finalized) => Some(Ok(())),
+            Ok(SignatureState::Failed(detail)) => {
+                let signature = signature.to_string();
+                Some(Err(SendError::Failed { signature, detail }))
+            }
+            _ => None,
+        }
+    }
+
+    fn expired(&self, last_valid_block_height: u64) -> bool {
+        let height = self.rpc.block_height();
+        height.is_ok_and(|height| height > last_valid_block_height)
     }
 
     fn meta(&self, signature: &str) -> Result<TransactionMeta, SendError> {
@@ -189,6 +216,17 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("0x1772"));
         assert!(rpc.sent().is_empty());
+    }
+
+    #[test]
+    fn a_transaction_whose_blockhash_expired_is_reported_as_safe_to_retry() {
+        let (rpc, payer) = (FakeSolanaRpc::default(), Keypair::new());
+        rpc.drop_sends_at_height(crate::chain::fakes::FAKE_LAST_VALID_BLOCK_HEIGHT + 1);
+        let sender = TransactionSender::new(&rpc, &NoWait, &payer);
+        let error = sender
+            .send(&[memo_like(&payer.pubkey())], &[], &[])
+            .unwrap_err();
+        assert!(matches!(error, SendError::Expired { .. }), "{error}");
     }
 
     #[test]

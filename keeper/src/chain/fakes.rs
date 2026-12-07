@@ -10,14 +10,20 @@ use solana_hash::Hash;
 use solana_transaction::Transaction;
 
 use super::{
-    ChainAccount, ChainClock, RpcError, SignatureState, SolanaRpc, TransactionMeta, Waiter,
+    ChainAccount, ChainClock, RecentBlockhash, RpcError, SignatureState, SolanaRpc,
+    TransactionMeta, Waiter,
 };
 
 /// Rent per byte the fake charges, including the 128-byte header (devnet, 2026-12-07).
 pub const FAKE_RENT_PER_BYTE: u64 = 2_575;
 
+/// Last valid block height of every blockhash the fake hands out.
+pub const FAKE_LAST_VALID_BLOCK_HEIGHT: u64 = 1_000;
+
 /// An in-memory cluster: accounts set by the test, every sent transaction recorded.
-/// Sends succeed and confirm unless a refusal was queued with [`FakeSolanaRpc::refuse_next_send`].
+/// Sends succeed and finalize unless a refusal was queued with
+/// [`FakeSolanaRpc::refuse_next_send`] or sends were told to vanish with
+/// [`FakeSolanaRpc::drop_sends_at_height`].
 #[derive(Default)]
 pub struct FakeSolanaRpc {
     accounts: RefCell<HashMap<Pubkey, ChainAccount>>,
@@ -25,6 +31,8 @@ pub struct FakeSolanaRpc {
     refusals: RefCell<VecDeque<String>>,
     genesis: RefCell<String>,
     fee_payer_cost: Cell<u64>,
+    /// When set, sent transactions never land and the chain is at this height.
+    dropped_at_height: Cell<Option<u64>>,
 }
 
 impl FakeSolanaRpc {
@@ -52,7 +60,14 @@ impl FakeSolanaRpc {
         self.sent.borrow().clone()
     }
 
-    /// Lamports the fee payer loses per confirmed transaction (default 0).
+    /// Sent transactions never land; the chain reports block height `height`.
+    ///
+    /// Example: `rpc.drop_sends_at_height(FAKE_LAST_VALID_BLOCK_HEIGHT + 1)`.
+    pub fn drop_sends_at_height(&self, height: u64) {
+        self.dropped_at_height.set(Some(height));
+    }
+
+    /// Lamports the fee payer loses per finalized transaction (default 0).
     ///
     /// Example: `rpc.set_fee_payer_cost(5_000)`.
     pub fn set_fee_payer_cost(&self, lamports: u64) {
@@ -74,8 +89,15 @@ impl SolanaRpc for FakeSolanaRpc {
         Ok((128 + data_len as u64) * FAKE_RENT_PER_BYTE)
     }
 
-    fn latest_blockhash(&self) -> Result<Hash, RpcError> {
-        Ok(Hash::new_from_array([7; 32]))
+    fn latest_blockhash(&self) -> Result<RecentBlockhash, RpcError> {
+        Ok(RecentBlockhash {
+            hash: Hash::new_from_array([7; 32]),
+            last_valid_block_height: FAKE_LAST_VALID_BLOCK_HEIGHT,
+        })
+    }
+
+    fn block_height(&self) -> Result<u64, RpcError> {
+        Ok(self.dropped_at_height.get().unwrap_or(1))
     }
 
     fn send_transaction(&self, transaction: &Transaction) -> Result<String, RpcError> {
@@ -88,7 +110,10 @@ impl SolanaRpc for FakeSolanaRpc {
     }
 
     fn signature_state(&self, _signature: &str) -> Result<SignatureState, RpcError> {
-        Ok(SignatureState::Confirmed)
+        match self.dropped_at_height.get() {
+            Some(_) => Ok(SignatureState::Pending),
+            None => Ok(SignatureState::Finalized),
+        }
     }
 
     fn transaction_meta(&self, signature: &str) -> Result<Option<TransactionMeta>, RpcError> {

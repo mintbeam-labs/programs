@@ -1,5 +1,10 @@
 //! The keeper's only door to a cluster: the [`SolanaRpc`] and [`ChainClock`] interfaces
 //! this project owns, their HTTP implementations, and named fakes for tests.
+//!
+//! Devnet and mainnet run Alpenglow (devnet since 2026-09-25): `confirmed` and
+//! `finalized` describe the same state and `confirmed` is slated for removal, so every
+//! read the loop decides on uses `finalized`. Nothing here reads votes or PoH ticks,
+//! and blockhash expiry comes from the RPC's last valid block height, not a slot time.
 
 use std::fmt;
 use std::time::Duration;
@@ -25,11 +30,18 @@ pub struct ChainAccount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SignatureState {
     Pending,
-    Confirmed,
+    Finalized,
     Failed(String),
 }
 
-/// What a confirmed transaction cost, read back from the cluster.
+/// A blockhash and the last block height at which a transaction using it can land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecentBlockhash {
+    pub hash: Hash,
+    pub last_valid_block_height: u64,
+}
+
+/// What a finalized transaction cost, read back from the cluster.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransactionMeta {
     pub fee: u64,
@@ -63,15 +75,19 @@ pub trait SolanaRpc {
     fn accounts(&self, addresses: &[Pubkey]) -> Result<Vec<Option<ChainAccount>>, RpcError>;
     /// Example: `rpc.rent_minimum(165)?` for a token account.
     fn rent_minimum(&self, data_len: usize) -> Result<u64, RpcError>;
-    /// Example: `let blockhash = rpc.latest_blockhash()?;`
-    fn latest_blockhash(&self) -> Result<Hash, RpcError>;
+    /// Example: `let blockhash = rpc.latest_blockhash()?.hash;`
+    fn latest_blockhash(&self) -> Result<RecentBlockhash, RpcError>;
+    /// Current finalized block height, to tell when a blockhash has expired.
+    ///
+    /// Example: `rpc.block_height()? > blockhash.last_valid_block_height`.
+    fn block_height(&self) -> Result<u64, RpcError>;
     /// Send a signed transaction (with preflight); returns its signature.
     ///
     /// Example: `let signature = rpc.send_transaction(&tx)?;`
     fn send_transaction(&self, transaction: &Transaction) -> Result<String, RpcError>;
-    /// Example: `rpc.signature_state(&signature)? == SignatureState::Confirmed`.
+    /// Example: `rpc.signature_state(&signature)? == SignatureState::Finalized`.
     fn signature_state(&self, signature: &str) -> Result<SignatureState, RpcError>;
-    /// `None` until the cluster serves the confirmed transaction.
+    /// `None` until the cluster serves the finalized transaction.
     ///
     /// Example: `let meta = rpc.transaction_meta(&signature)?;`
     fn transaction_meta(&self, signature: &str) -> Result<Option<TransactionMeta>, RpcError>;

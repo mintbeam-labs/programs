@@ -1,5 +1,7 @@
 //! [`SolanaRpc`] over HTTP JSON-RPC, with the blocking `ureq` client the keeper already
-//! uses for Hermes. Every call names the commitment: `confirmed`.
+//! uses for Hermes. Every call names the commitment: `finalized` (see `chain`).
+//! Errors name the endpoint by scheme and host only: a provider URL may carry an API
+//! key in its path or query.
 
 use std::str::FromStr;
 use std::time::Duration;
@@ -11,10 +13,11 @@ use serde_json::{json, Value};
 use solana_hash::Hash;
 use solana_transaction::Transaction;
 
-use super::{ChainAccount, RpcError, SignatureState, SolanaRpc, TransactionMeta};
+use super::{ChainAccount, RecentBlockhash, RpcError, SignatureState, SolanaRpc, TransactionMeta};
 
 /// `getMultipleAccounts` accepts at most 100 addresses per call.
 const MAX_ACCOUNTS_PER_CALL: usize = 100;
+const COMMITMENT: &str = "finalized";
 
 /// A JSON-RPC endpoint such as `https://api.devnet.solana.com` or a local fork.
 pub struct HttpSolanaRpc {
@@ -41,7 +44,7 @@ impl HttpSolanaRpc {
             .post(&self.url)
             .set("Content-Type", "application/json")
             .send_string(&body.to_string())
-            .map_err(|e| rpc_error(method, format!("{} {e}", self.url)))?;
+            .map_err(|e| rpc_error(method, describe_http_error(&self.url, &e)))?;
         let text = reply
             .into_string()
             .map_err(|e| rpc_error(method, format!("unreadable reply: {e}")))?;
@@ -50,7 +53,7 @@ impl HttpSolanaRpc {
 
     fn accounts_chunk(&self, chunk: &[Pubkey]) -> Result<Vec<Option<ChainAccount>>, RpcError> {
         let keys: Vec<String> = chunk.iter().map(ToString::to_string).collect();
-        let params = json!([keys, {"encoding": "base64", "commitment": "confirmed"}]);
+        let params = json!([keys, {"encoding": "base64", "commitment": COMMITMENT}]);
         let result = self.call("getMultipleAccounts", params)?;
         let values = result["value"].as_array().cloned().unwrap_or_default();
         if values.len() != chunk.len() {
@@ -83,11 +86,18 @@ impl SolanaRpc for HttpSolanaRpc {
             .ok_or_else(|| rpc_error(method, format!("{result}, expected lamports")))
     }
 
-    fn latest_blockhash(&self) -> Result<Hash, RpcError> {
+    fn latest_blockhash(&self) -> Result<RecentBlockhash, RpcError> {
         let method = "getLatestBlockhash";
-        let result = self.call(method, json!([{"commitment": "confirmed"}]))?;
-        let text = text_of(method, &result["value"]["blockhash"])?;
-        Hash::from_str(&text).map_err(|e| rpc_error(method, format!("{text}: {e}")))
+        let result = self.call(method, json!([{"commitment": COMMITMENT}]))?;
+        recent_blockhash_of(&result)
+    }
+
+    fn block_height(&self) -> Result<u64, RpcError> {
+        let method = "getBlockHeight";
+        let result = self.call(method, json!([{"commitment": COMMITMENT}]))?;
+        result
+            .as_u64()
+            .ok_or_else(|| rpc_error(method, format!("{result}, expected a block height")))
     }
 
     fn send_transaction(&self, transaction: &Transaction) -> Result<String, RpcError> {
@@ -95,7 +105,7 @@ impl SolanaRpc for HttpSolanaRpc {
         let wire = bincode::serialize(transaction)
             .map_err(|e| rpc_error(method, format!("serializing: {e}")))?;
         let options =
-            json!({"encoding": "base64", "preflightCommitment": "confirmed", "maxRetries": 5});
+            json!({"encoding": "base64", "preflightCommitment": COMMITMENT, "maxRetries": 5});
         let result = self.call(method, json!([BASE64.encode(wire), options]))?;
         text_of(method, &result)
     }
@@ -107,13 +117,57 @@ impl SolanaRpc for HttpSolanaRpc {
     }
 
     fn transaction_meta(&self, signature: &str) -> Result<Option<TransactionMeta>, RpcError> {
-        let options = json!({"encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0});
+        let options = json!({"encoding": "json", "commitment": COMMITMENT, "maxSupportedTransactionVersion": 0});
         let result = self.call("getTransaction", json!([signature, options]))?;
         if result.is_null() {
             return Ok(None);
         }
         meta_of(&result).map(Some)
     }
+}
+
+/// `scheme://host[:port]` of an endpoint, dropping any path, query or credentials.
+///
+/// Example: `endpoint_label("https://rpc.example/v1?api-key=x") == "https://rpc.example"`.
+pub fn endpoint_label(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    match scheme.is_empty() {
+        true => host.to_string(),
+        false => format!("{scheme}://{host}"),
+    }
+}
+
+/// An HTTP failure without ureq's own text, which repeats the full URL.
+fn describe_http_error(url: &str, error: &ureq::Error) -> String {
+    let endpoint = endpoint_label(url);
+    match error {
+        ureq::Error::Status(code, _) => format!("{endpoint} answered HTTP {code}"),
+        ureq::Error::Transport(transport) => {
+            format!("{endpoint} unreachable: {:?}", transport.kind())
+        }
+    }
+}
+
+/// Blockhash and last valid block height of a `getLatestBlockhash` result.
+///
+/// Example: `recent_blockhash_of(&result)?.last_valid_block_height`.
+pub fn recent_blockhash_of(result: &Value) -> Result<RecentBlockhash, RpcError> {
+    let method = "getLatestBlockhash";
+    let text = text_of(method, &result["value"]["blockhash"])?;
+    let hash = Hash::from_str(&text).map_err(|e| rpc_error(method, format!("{text}: {e}")))?;
+    let height = &result["value"]["lastValidBlockHeight"];
+    let last_valid_block_height = height.as_u64().ok_or_else(|| {
+        rpc_error(
+            method,
+            format!("lastValidBlockHeight {height}, expected a number"),
+        )
+    })?;
+    Ok(RecentBlockhash {
+        hash,
+        last_valid_block_height,
+    })
 }
 
 fn rpc_error(method: &str, detail: String) -> RpcError {
@@ -198,7 +252,7 @@ pub fn signature_state_of(status: &Value) -> SignatureState {
         return SignatureState::Failed(status["err"].to_string());
     }
     match status["confirmationStatus"].as_str() {
-        Some("confirmed") | Some("finalized") => SignatureState::Confirmed,
+        Some("finalized") => SignatureState::Finalized,
         _ => SignatureState::Pending,
     }
 }
@@ -264,13 +318,44 @@ mod tests {
         let processed = json!({"confirmationStatus": "processed", "err": null});
         assert_eq!(signature_state_of(&processed), SignatureState::Pending);
         let confirmed = json!({"confirmationStatus": "confirmed", "err": null});
-        assert_eq!(signature_state_of(&confirmed), SignatureState::Confirmed);
+        assert_eq!(signature_state_of(&confirmed), SignatureState::Pending);
+        let finalized = json!({"confirmationStatus": "finalized", "err": null});
+        assert_eq!(signature_state_of(&finalized), SignatureState::Finalized);
         let failed =
             json!({"confirmationStatus": "confirmed", "err": {"InstructionError": [0, "x"]}});
         assert!(matches!(
             signature_state_of(&failed),
             SignatureState::Failed(_)
         ));
+    }
+
+    #[test]
+    fn endpoint_labels_drop_paths_queries_and_credentials() {
+        assert_eq!(
+            endpoint_label("https://rpc.example/v1/KEY?api-key=SECRET"),
+            "https://rpc.example"
+        );
+        assert_eq!(
+            endpoint_label("https://user:pw@rpc.example:8899/x"),
+            "https://rpc.example:8899"
+        );
+        assert_eq!(
+            endpoint_label("http://127.0.0.1:18899"),
+            "http://127.0.0.1:18899"
+        );
+    }
+
+    #[test]
+    fn a_blockhash_comes_with_its_last_valid_height() {
+        let hash = Hash::new_from_array([3; 32]);
+        let result = json!({"value": {"blockhash": hash.to_string(), "lastValidBlockHeight": 812}});
+        let recent = recent_blockhash_of(&result).unwrap();
+        assert_eq!((recent.hash, recent.last_valid_block_height), (hash, 812));
+        let missing = json!({"value": {"blockhash": hash.to_string()}});
+        assert!(recent_blockhash_of(&missing)
+            .unwrap_err()
+            .detail
+            .contains("lastValidBlockHeight"));
     }
 
     #[test]
