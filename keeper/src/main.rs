@@ -154,10 +154,7 @@ fn run(
     let [spec] = &args.series[..] else {
         return Err(format!("run takes one --series, got {}", args.series.len()));
     };
-    let ctx = match &args.deployments {
-        Some(path) => series_context_at(rpc, keeper, spec, deployed_series(path, genesis, spec)?)?,
-        None => series_context(rpc, keeper, spec)?,
-    };
+    let ctx = run_context(args, rpc, keeper, spec, genesis)?;
     let limits =
         plan_limits(rpc, args.windows_ahead, args.seed_amount).map_err(|e| e.to_string())?;
     let hermes = HttpHermesClient::new(HERMES_PUBLIC_BASE, ApiKey::new(hermes_key()?));
@@ -207,6 +204,20 @@ fn run(
     };
     runner.run(stop_at);
     Ok(())
+}
+
+/// The series `run` drives: at the `--deployments` address, else derived from the keypair.
+fn run_context(
+    args: &KeeperArgs,
+    rpc: &HttpSolanaRpc,
+    keeper: &Keypair,
+    spec: &SeriesSpec,
+    genesis: &str,
+) -> Result<SeriesContext, String> {
+    match &args.deployments {
+        Some(path) => series_context_at(rpc, keeper, spec, deployed_series(path, genesis, spec)?),
+        None => series_context(rpc, keeper, spec),
+    }
 }
 
 /// The series address `--deployments` records for `spec`, once the file's cluster is checked.

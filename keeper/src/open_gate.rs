@@ -117,19 +117,23 @@ pub fn open_allowance(
         let (opened, max) = (facts.opened_in_day, bounds.max_opens_per_day);
         return Err(OpenPause::DailyCap { opened, max });
     }
+    let opens = left.min(affordable_opens(facts, bounds)?);
+    Ok(OpenAllowance { opens, seeds: true })
+}
+
+/// Opens the payer can pay for without dropping below the floor, or the floor's pause.
+fn affordable_opens(facts: &GateFacts, bounds: &SpendingBounds) -> Result<u32, OpenPause> {
     let spare = facts
         .payer_lamports
         .saturating_sub(bounds.balance_floor_lamports);
-    let affordable = spare / facts.open_cost.max(1);
-    if affordable == 0 {
-        return Err(OpenPause::BalanceFloor {
+    match spare / facts.open_cost.max(1) {
+        0 => Err(OpenPause::BalanceFloor {
             payer: facts.payer_lamports,
             floor: bounds.balance_floor_lamports,
             open_cost: facts.open_cost,
-        });
+        }),
+        affordable => Ok(u32::try_from(affordable).unwrap_or(u32::MAX)),
     }
-    let opens = left.min(u32::try_from(affordable).unwrap_or(u32::MAX));
-    Ok(OpenAllowance { opens, seeds: true })
 }
 
 #[cfg(test)]

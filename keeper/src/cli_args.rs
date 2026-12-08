@@ -130,10 +130,9 @@ impl Partial {
             series,
             rehearsal: self.rehearsal,
             deployments: self.deployments,
-            windows_ahead: self.windows_ahead.unwrap_or(match self.demand_url {
-                Some(_) => DEMAND_WINDOWS_AHEAD,
-                None => DEFAULT_WINDOWS_AHEAD,
-            }),
+            windows_ahead: self
+                .windows_ahead
+                .unwrap_or_else(|| default_windows_ahead(self.demand_url.is_some())),
             seed_amount: self.seed_amount.unwrap_or(DEFAULT_SEED_AMOUNT),
             run_secs: self.run_secs,
             max_opens_per_day: self.max_opens_per_day.unwrap_or(DEFAULT_MAX_OPENS_PER_DAY),
@@ -142,6 +141,16 @@ impl Partial {
                 .unwrap_or(DEFAULT_BALANCE_FLOOR_LAMPORTS),
             demand_url: self.demand_url,
         })
+    }
+}
+
+/// One window ahead with a demand URL, two without.
+///
+/// Example: `default_windows_ahead(true) == 1`.
+fn default_windows_ahead(demand_mode: bool) -> u32 {
+    match demand_mode {
+        true => DEMAND_WINDOWS_AHEAD,
+        false => DEFAULT_WINDOWS_AHEAD,
     }
 }
 
