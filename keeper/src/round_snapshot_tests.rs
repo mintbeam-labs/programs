@@ -120,6 +120,14 @@ fn a_snapshot_decodes_rounds_observations_postings_and_balances() {
             data: vec![],
         },
     );
+    rpc.put(
+        keeper.pubkey(),
+        ChainAccount {
+            lamports: 7_000,
+            owner: Pubkey::default(),
+            data: vec![],
+        },
+    );
 
     let reader = SnapshotReader {
         rpc: &rpc,
@@ -145,6 +153,7 @@ fn a_snapshot_decodes_rounds_observations_postings_and_balances() {
     assert!(snapshot.boundary(1_200).unwrap().price_update_posted);
     assert!(!snapshot.boundary(1_200).unwrap().encoded_vaa_exists);
     assert_eq!(snapshot.market_authority_lamports, 5_000);
+    assert_eq!(snapshot.keeper_lamports, 7_000);
     assert_eq!(snapshot.free_market_id(900), None, "the round exists");
     assert_eq!(
         snapshot.free_market_id(1_200),

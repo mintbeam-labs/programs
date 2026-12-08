@@ -64,6 +64,7 @@ fn snapshot(ctx: &SeriesContext, encoded_vaa_exists: bool) -> SeriesSnapshot {
         free_market_ids: vec![],
         market_authority_lamports: 0,
         keeper_collateral: 0,
+        keeper_lamports: 0,
     }
 }
 

@@ -42,6 +42,7 @@ fn empty_snapshot() -> SeriesSnapshot {
         free_market_ids: (0..40).map(|i| (i * WINDOW, 1_000 + i as u64)).collect(),
         market_authority_lamports: 10_000_000_000,
         keeper_collateral: 10_000_000_000,
+        keeper_lamports: 10_000_000_000,
     }
 }
 

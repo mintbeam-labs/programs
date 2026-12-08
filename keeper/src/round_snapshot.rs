@@ -1,6 +1,7 @@
 //! One series' chain state as the planner sees it, read in two `getMultipleAccounts`
 //! batches: rounds on the grid around `now`, the observation and posting accounts of
-//! their boundaries, the market authority's balance and the keeper's collateral.
+//! their boundaries, the market authority's balance, the keeper's collateral and the
+//! keeper's own balance.
 
 use std::collections::BTreeSet;
 
@@ -82,6 +83,8 @@ pub struct SeriesSnapshot {
     pub free_market_ids: Vec<(i64, u64)>,
     pub market_authority_lamports: u64,
     pub keeper_collateral: u64,
+    /// The keeper's own balance: it pays every open, so the balance floor reads it here.
+    pub keeper_lamports: u64,
 }
 
 impl SeriesSnapshot {
@@ -224,7 +227,8 @@ struct AddressPlan {
     rounds: Vec<Pubkey>,
     /// Per start: the market of each attempt.
     markets: Vec<Vec<(u64, Pubkey)>>,
-    singles: [Pubkey; 2],
+    /// Market authority, keeper collateral account, keeper.
+    singles: [Pubkey; 3],
 }
 
 impl AddressPlan {
@@ -250,7 +254,7 @@ impl AddressPlan {
             boundary_addresses,
             boundaries,
             markets,
-            singles: [series.market_authority, keeper_collateral],
+            singles: [series.market_authority, keeper_collateral, keeper.pubkey()],
         }
     }
 
@@ -263,7 +267,7 @@ impl AddressPlan {
     }
 
     fn decode(self, series: SeriesFacts, accounts: &[Option<ChainAccount>]) -> SeriesSnapshot {
-        let (singles, rest) = accounts.split_at(2);
+        let (singles, rest) = accounts.split_at(self.singles.len());
         let (rounds, rest) = rest.split_at(self.rounds.len());
         let (postings, markets) = rest.split_at(self.boundary_addresses.len() * 3);
         SeriesSnapshot {
@@ -275,6 +279,7 @@ impl AddressPlan {
                 .as_ref()
                 .and_then(|a| token_amount(&a.data))
                 .unwrap_or(0),
+            keeper_lamports: singles[2].as_ref().map_or(0, |a| a.lamports),
             series,
         }
     }

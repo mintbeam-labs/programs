@@ -270,6 +270,7 @@ mod tests {
             free_market_ids: vec![],
             market_authority_lamports: 0,
             keeper_collateral: 0,
+            keeper_lamports: 0,
         };
         let close = close_instruction(&ctx, &round, &snapshot);
         assert!(mentions(&close, &round.open.unwrap()) && mentions(&close, &payer));
