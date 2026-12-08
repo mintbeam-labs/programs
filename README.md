@@ -15,7 +15,8 @@ Solana programs for Mintbeam's 5-minute Up/Down rounds:
   built with the test-only `mock-oracle` feature, which is off by default;
 - `keeper/` (`mintbeam_keeper`) runs the rounds: it fetches the signed Pyth update for each
   boundary from Hermes, pre-checks it with the program's own boundary rule, then opens,
-  observes, resolves and closes rounds. It also finds pools and registers and reads DEX feeds.
+  observes, resolves and closes rounds, opening new ones only on demand and within spending
+  bounds. It also finds pools and registers and reads DEX feeds.
 
 The pm-AMM (`GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y`) is third-party software. It does
 the trading, liquidity and redemption. Mintbeam integrates with it; Mintbeam did not build it.
@@ -41,7 +42,7 @@ the feeds unit tests once more without the feature:
   whole round on mock prices and on REAL signed Pyth prices, the negative cases, the Pyth
   verification and tampering cases, the release build, closing rounds and observations, and
   creator-fee withdrawal;
-- harness, release-artifact and project-toolchain checks.
+- harness, release-artifact, project-toolchain and container checks.
 
 No test calls the network: real Pyth data comes from files in `tests/fixtures/pyth/`.
 
@@ -131,7 +132,7 @@ layout changes, `find-pool`, unsigned registration transactions and the local fo
 |---|---|
 | `programs/mintbeam_feeds` | Feed registry, `QuoteDecoder` trait, Pyth pull decoder (and the mock decoder behind `mock-oracle`), boundary rule. |
 | `programs/mintbeam_predict` | Series, rounds, AMM adapter (`amm_adapter.rs`), outcome rules, `close_round`, `withdraw_creator_fees`, events (`events.rs`). |
-| `keeper/` | Keeper read side: `HermesClient` interface and its HTTP implementation, payload splitting, boundary pre-check. `examples/fetch_boundary.rs` is a manual live check (needs `PYTH_API_KEY`; never run by the tests). |
+| `keeper/` | The keeper: `HermesClient` and `DemandClient` interfaces and their HTTP implementations, payload splitting, boundary pre-check, the round planner and its opening gate (demand, daily cap, balance floor). `examples/fetch_boundary.rs` is a manual live check (needs `PYTH_API_KEY`; never run by the tests). |
 | `tests/` | Integration test crate: `src/` holds the harness and instruction builders (our programs, the AMM, the Pyth receiver and Wormhole), `tests/` the scenarios. |
 | `tests/mock_oracle` | Test double only: price accounts shaped like an oracle's, for the mock-price tests. Not in `Anchor.toml`, so `anchor build` and `anchor deploy` never touch it. |
 | `tests/fixtures/` | Throwaway key, local CLI config, dumped third-party binaries, and real Pyth updates and mainnet accounts in `pyth/` (see the READMEs). |
@@ -162,6 +163,44 @@ Before sending anything, the script checks and prints:
 After each deploy it compares the on-chain binary's hash with the local build. To rehearse on a
 local fork (surfpool) with a throwaway key, run
 `scripts/deploy-devnet.sh --rehearsal --url http://127.0.0.1:<port> --payer <key>`.
+
+## Run the keeper
+
+```sh
+PYTH_API_KEY=<hermes key> target/release/mintbeam-keeper run --url <rpc> --keypair <file> \
+  --deployments deployments/devnet.json [--demand-url <url>] [--windows-ahead N] \
+  [--max-opens-per-day N] [--balance-floor-lamports N] [--run-secs N]
+```
+
+`run` always finishes what exists: it posts each boundary's price, captures, resolves, closes
+and reclaims. Only opening (and seeding) new rounds is limited, and each pause or resume is
+one `open_gate` JSON line on stdout:
+
+- `--demand-url <url>`: open only while that URL says the series is wanted. The keeper GETs
+  it every 15 s and reads `{"serverMs": <ms>, "series": {"BTC/USD:300": {"wantedUntilMs": <ms>}}}`:
+  the series is wanted while the keeper's clock is before `wantedUntilMs`. A missing series,
+  a malformed body, a non-2xx answer, an unreachable URL or a `serverMs` more than 30 s from
+  the keeper's clock all mean not wanted. `MINTBEAM_DEMAND_TOKEN`, when set, is sent as
+  `Authorization: Bearer <token>`. With a demand URL, `--windows-ahead` defaults to 1, not 2:
+  a round opens only before its start, so demand inside a window opens the next one.
+- `--max-opens-per-day` (default 24): the most rounds opened in any rolling 24 hours. At
+  start-up the count is read from the chain, so a restart does not reset it.
+- `--balance-floor-lamports` (default 250000000, 0.25 SOL): open only while the payer keeps at
+  least this much after the open.
+- `--deployments <file>`: read the series address from the file (its genesis must match the
+  RPC's) instead of deriving it from the keypair.
+
+The container builds the release keeper for linux/amd64 and runs it as the non-root user
+65532. It holds no secret: mount the keypair (readable by uid 65532) and pass the keys in the
+environment:
+
+```sh
+docker build -t mintbeam-keeper .
+docker run -d --restart unless-stopped -e PYTH_API_KEY -e MINTBEAM_DEMAND_TOKEN \
+  -v /srv/keeper/keeper.json:/run/keeper/keeper.json:ro mintbeam-keeper \
+  run --url <rpc> --keypair /run/keeper/keeper.json \
+  --deployments /opt/mintbeam/deployments/devnet.json --demand-url <url>
+```
 
 ## Safety
 

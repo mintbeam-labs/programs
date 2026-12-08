@@ -78,7 +78,8 @@ Pass `--tools-version` explicitly when invoking the pinned Anchor builder manual
 
 - Inject dependencies through parameters or constructors, not globals.
 - Wrap third-party libraries behind a thin interface owned by this project. The price source
-  sits behind the `QuoteDecoder` trait; the keeper's HTTP access behind `HermesClient`.
+  sits behind the `QuoteDecoder` trait; the keeper's HTTP access behind `HermesClient` and
+  `DemandClient`.
 - Follow Anchor's conventions. Prefer small focused modules over large files.
 - The `mock-oracle` feature is for tests only and stays off by default; the release build must
   keep refusing the mock.
