@@ -14,6 +14,9 @@ pub mod chain;
 pub mod cli_args;
 pub mod cluster_guard;
 pub mod config;
+pub mod demand_answer;
+pub mod demand_client;
+pub mod demand_poller;
 pub mod deployment_file;
 pub mod dex_cli;
 pub mod dex_cli_args;
@@ -37,6 +40,7 @@ pub mod round_transactions;
 pub mod setup;
 pub mod setup_runner;
 pub mod signed_payload;
+pub mod wall_clock;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
 pub use feed_id::FeedId;

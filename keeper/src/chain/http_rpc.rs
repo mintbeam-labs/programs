@@ -180,7 +180,9 @@ fn program_keys(result: &Value) -> Result<Vec<Pubkey>, RpcError> {
 }
 
 /// An HTTP failure without ureq's own text, which repeats the full URL.
-fn describe_http_error(url: &str, error: &ureq::Error) -> String {
+///
+/// Example: `describe_http_error(url, &ureq::Error::StatusCode(429))` names only the host.
+pub fn describe_http_error(url: &str, error: &ureq::Error) -> String {
     let endpoint = endpoint_label(url);
     match error {
         ureq::Error::StatusCode(code) => format!("{endpoint} answered HTTP {code}, expected 2xx"),
