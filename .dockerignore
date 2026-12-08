@@ -1,0 +1,14 @@
+# Allow-list: the build sees only what the keeper's release build needs, so keys
+# (.keys/), the Hermes key (.env.pyth), build output and third-party sources never
+# reach the build context, let alone the image.
+*
+!Cargo.toml
+!Cargo.lock
+!idls/
+!programs/
+!keeper/
+!deployments/
+# Workspace members: cargo reads their manifests and targets, the keeper build compiles none.
+!tests/Cargo.toml
+!tests/src/
+!tests/mock_oracle/
