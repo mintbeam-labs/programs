@@ -13,9 +13,9 @@ Solana programs for Mintbeam's 5-minute Up/Down rounds:
 - `tests/mock_oracle` is a test double that stands in for an oracle, kept out of `programs/`
   and out of `Anchor.toml` so it is never deployed. `mintbeam_feeds` can read it only when
   built with the test-only `mock-oracle` feature, which is off by default;
-- `keeper/` (`mintbeam_keeper`) is the keeper's read side: it fetches the signed Pyth update for
-  a boundary from Hermes and pre-checks it with the program's own boundary rule. It sends no
-  transactions.
+- `keeper/` (`mintbeam_keeper`) runs the rounds: it fetches the signed Pyth update for each
+  boundary from Hermes, pre-checks it with the program's own boundary rule, then opens,
+  observes, resolves and closes rounds. It also finds pools and registers and reads DEX feeds.
 
 The pm-AMM (`GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y`) is third-party software. It does
 the trading, liquidity and redemption. Mintbeam integrates with it; Mintbeam did not build it.
