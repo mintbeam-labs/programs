@@ -4,7 +4,11 @@
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
-use crate::chain::{RpcError, SolanaRpc};
+use anchor_lang::prelude::Pubkey;
+use anchor_lang::AccountDeserialize;
+use mintbeam_predict::RoundSeries;
+
+use crate::chain::{ChainAccount, RpcError, SolanaRpc};
 use crate::config::{SeriesSpec, FEED_LIMITS};
 use crate::feed_id::FeedId;
 use crate::instructions::token::token_account_address;
@@ -62,18 +66,29 @@ pub fn series_context(
     let target = setup_targets(&keeper.pubkey(), &mint, std::slice::from_ref(spec))
         .series
         .remove(0);
-    let label = format!("{}:{}", spec.asset.symbol, spec.window_secs);
+    series_context_at(rpc, keeper, spec, target.address)
+}
+
+/// The context of `spec`'s series at `address` (from a deployments file, whoever its
+/// admin), refused unless `keeper` is the series' keeper: every open would fail.
+///
+/// Example: `series_context_at(&rpc, &keeper, &spec, deployed_series_address(&file, &label)?)?`.
+pub fn series_context_at(
+    rpc: &dyn SolanaRpc,
+    keeper: &Keypair,
+    spec: &SeriesSpec,
+    address: Pubkey,
+) -> Result<SeriesContext, String> {
+    let label = spec.label();
     let account = rpc
-        .accounts(&[target.address])
+        .accounts(&[address])
         .map_err(|e| e.to_string())?
         .remove(0);
     let account = account.ok_or_else(|| {
-        format!(
-            "series {label} not found at {}, expected it created by setup",
-            target.address
-        )
+        format!("series {label} not found at {address}, expected it created by setup")
     })?;
-    let facts = series_facts(target.address, &account)?;
+    let facts = series_facts(address, &account)?;
+    check_series_keeper(&label, &account, &keeper.pubkey())?;
     Ok(SeriesContext {
         label,
         keeper_collateral: token_account_address(&keeper.pubkey(), &facts.collateral_mint),
@@ -82,6 +97,19 @@ pub fn series_context(
         pyth_feed_id: FeedId::from_hex(spec.asset.pyth_feed_id)?,
         limits: FEED_LIMITS,
     })
+}
+
+/// The series' `keeper`, fixed at `create_series`, must be the key `run` signs with.
+fn check_series_keeper(label: &str, account: &ChainAccount, keeper: &Pubkey) -> Result<(), String> {
+    let series = RoundSeries::try_deserialize(&mut &account.data[..])
+        .map_err(|e| format!("series {label}: {e}, expected a RoundSeries account"))?;
+    match series.keeper == *keeper {
+        true => Ok(()),
+        false => Err(format!(
+            "series {label} has keeper {}, expected this keypair {keeper}",
+            series.keeper
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -113,5 +141,51 @@ mod tests {
             error.contains("series BTC/USD:300 not found") && error.contains("created by setup"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_series_kept_by_another_key_is_refused_with_both_keys() {
+        let (rpc, keeper, other) = (
+            FakeSolanaRpc::default(),
+            Keypair::new(),
+            Pubkey::new_unique(),
+        );
+        let spec = parse_series_spec("BTC/USD:300").unwrap();
+        let address = Pubkey::new_unique();
+        rpc.put(address, series_account(other));
+        let error = series_context_at(&rpc, &keeper, &spec, address).unwrap_err();
+        assert!(error.contains(&other.to_string()), "{error}");
+        assert!(error.contains(&keeper.pubkey().to_string()), "{error}");
+        rpc.put(address, series_account(keeper.pubkey()));
+        let ctx = series_context_at(&rpc, &keeper, &spec, address).unwrap();
+        assert_eq!(
+            (ctx.label.as_str(), ctx.facts.address),
+            ("BTC/USD:300", address)
+        );
+    }
+
+    fn series_account(keeper: Pubkey) -> ChainAccount {
+        use anchor_lang::AccountSerialize;
+        let series = RoundSeries {
+            admin: Pubkey::new_unique(),
+            keeper,
+            feed: Pubkey::new_unique(),
+            collateral_mint: Pubkey::new_unique(),
+            window_secs: 300,
+            initial_price_bps: 0,
+            max_open_ahead_secs: 3_600,
+            void_grace_secs: 120,
+            retention_secs: 420,
+            fee_destination: Pubkey::new_unique(),
+            bump: 255,
+            authority_bump: 254,
+        };
+        let mut data = Vec::new();
+        series.try_serialize(&mut data).expect("serialize");
+        ChainAccount {
+            lamports: 1,
+            owner: mintbeam_predict::ID,
+            data,
+        }
     }
 }

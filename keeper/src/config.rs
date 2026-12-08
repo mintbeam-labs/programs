@@ -50,6 +50,15 @@ pub struct SeriesSpec {
     pub window_secs: u32,
 }
 
+impl SeriesSpec {
+    /// `SYMBOL:WINDOW_SECS`, the series' name in logs, deployments and demand answers.
+    ///
+    /// Example: `parse_series_spec("BTC/USD:300")?.label() == "BTC/USD:300"`.
+    pub fn label(&self) -> String {
+        format!("{}:{}", self.asset.symbol, self.window_secs)
+    }
+}
+
 /// The asset named `symbol`.
 ///
 /// Example: `asset("BTC/USD").unwrap().pyth_feed_id`.
@@ -98,6 +107,13 @@ mod tests {
     fn a_series_spec_names_an_asset_and_a_window() {
         let spec = parse_series_spec("SOL/USD:900").unwrap();
         assert_eq!((spec.asset.symbol, spec.window_secs), ("SOL/USD", 900));
+    }
+
+    #[test]
+    fn a_label_reads_back_as_the_same_spec() {
+        let spec = parse_series_spec("ETH/USD:900").unwrap();
+        assert_eq!(spec.label(), "ETH/USD:900");
+        assert_eq!(parse_series_spec(&spec.label()).unwrap(), spec);
     }
 
     #[test]

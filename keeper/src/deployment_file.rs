@@ -2,7 +2,9 @@
 //! feeds, series) and how to derive the rest. Public data only, never a key.
 
 use std::path::Path;
+use std::str::FromStr;
 
+use anchor_lang::prelude::Pubkey;
 use serde_json::{json, Value};
 
 use crate::config::FEED_LIMITS;
@@ -61,7 +63,7 @@ fn feed_json(feed: &FeedTarget) -> Value {
 fn series_json(series: &SeriesTarget) -> Value {
     let params = crate::config::series_params(&series.spec, &Default::default());
     json!({
-        "label": format!("{}:{}", series.spec.asset.symbol, series.spec.window_secs),
+        "label": series.spec.label(),
         "asset": series.spec.asset.symbol,
         "address": series.address.to_string(),
         "feed": series.feed.to_string(),
@@ -118,6 +120,24 @@ pub fn parse_deployment(text: &str, shown: &str) -> Result<Value, String> {
     }
 }
 
+/// The address the file records for the series `label`.
+///
+/// Example: `deployed_series_address(&content, "BTC/USD:300")?`.
+pub fn deployed_series_address(content: &Value, label: &str) -> Result<Pubkey, String> {
+    let listed = content["series"].as_array().cloned().unwrap_or_default();
+    let entry = listed.iter().find(|series| series["label"] == label);
+    let Some(entry) = entry else {
+        let labels: Vec<&str> = listed.iter().filter_map(|s| s["label"].as_str()).collect();
+        return Err(format!(
+            "no series '{label}' in the deployments file, expected one of {labels:?}"
+        ));
+    };
+    let address = entry["address"].as_str().unwrap_or_default();
+    Pubkey::from_str(address).map_err(|e| {
+        format!("series '{label}' has address '{address}' ({e}), expected a base58 pubkey")
+    })
+}
+
 /// Refuse a file written for another cluster than the one the RPC reports.
 ///
 /// Example: `check_deployment_genesis(&content, &rpc.genesis_hash()?, path)?`.
@@ -135,7 +155,24 @@ pub fn check_deployment_genesis(content: &Value, genesis: &str, path: &Path) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anchor_lang::prelude::Pubkey;
+
+    #[test]
+    fn the_series_address_is_read_by_label() {
+        let address = Pubkey::new_unique();
+        let content = json!({"series": [{"label": "BTC/USD:300", "address": address.to_string()}]});
+        assert_eq!(
+            deployed_series_address(&content, "BTC/USD:300"),
+            Ok(address)
+        );
+        let missing = deployed_series_address(&content, "ETH/USD:300").unwrap_err();
+        assert!(
+            missing.contains("'ETH/USD:300'") && missing.contains("[\"BTC/USD:300\"]"),
+            "{missing}"
+        );
+        let bad = json!({"series": [{"label": "BTC/USD:300", "address": "nope"}]});
+        let error = deployed_series_address(&bad, "BTC/USD:300").unwrap_err();
+        assert!(error.contains("'nope'"), "{error}");
+    }
 
     #[test]
     fn a_file_for_another_cluster_is_refused() {

@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use anchor_lang::prelude::Pubkey;
 use mintbeam_keeper::action_log::{ActionLog, JsonLinesLog};
 use mintbeam_keeper::chain::clock::SysvarClock;
 use mintbeam_keeper::chain::http_rpc::{endpoint_label, HttpSolanaRpc};
@@ -11,15 +12,19 @@ use mintbeam_keeper::chain::sender::TransactionSender;
 use mintbeam_keeper::chain::{ChainClock, SolanaRpc, ThreadWaiter};
 use mintbeam_keeper::cli_args::{parse_args, Command, KeeperArgs};
 use mintbeam_keeper::cluster_guard::{check_cluster, ClusterKind};
+use mintbeam_keeper::config::SeriesSpec;
 use mintbeam_keeper::demand_client::{DemandToken, HttpDemandClient, DEMAND_TOKEN_VAR};
 use mintbeam_keeper::demand_poller::{DemandPoller, DEMAND_POLL_INTERVAL_MS};
-use mintbeam_keeper::deployment_file::{deployment_json, read_deployment, write_deployment};
+use mintbeam_keeper::deployment_file::{
+    check_deployment_genesis, deployed_series_address, deployment_json, read_deployment,
+    write_deployment,
+};
 use mintbeam_keeper::dex_cli::{run_read_dex, run_register_dex};
 use mintbeam_keeper::dex_cli_args::{parse_dex_args, DexCommand};
 use mintbeam_keeper::dex_deployment::keep_dex_feeds;
 use mintbeam_keeper::hermes_client::{ApiKey, HttpHermesClient, HERMES_PUBLIC_BASE};
 use mintbeam_keeper::hermes_throttle::PostThrottle;
-use mintbeam_keeper::keeper_session::{plan_limits, series_context};
+use mintbeam_keeper::keeper_session::{plan_limits, series_context, series_context_at};
 use mintbeam_keeper::keypair_file::load_keypair;
 use mintbeam_keeper::open_control::OpenControl;
 use mintbeam_keeper::open_gate::SpendingBounds;
@@ -63,7 +68,7 @@ fn keeper_main(raw: &[String]) -> Result<(), String> {
     let log = JsonLinesLog::new(std::io::stdout());
     match args.command {
         Command::Setup => setup(&args, &rpc, &keeper, &log, cluster, &genesis),
-        Command::Run => run(&args, &rpc, &keeper, &log),
+        Command::Run => run(&args, &rpc, &keeper, &log, &genesis),
     }
 }
 
@@ -144,11 +149,15 @@ fn run(
     rpc: &HttpSolanaRpc,
     keeper: &Keypair,
     log: &dyn ActionLog,
+    genesis: &str,
 ) -> Result<(), String> {
     let [spec] = &args.series[..] else {
         return Err(format!("run takes one --series, got {}", args.series.len()));
     };
-    let ctx = series_context(rpc, keeper, spec)?;
+    let ctx = match &args.deployments {
+        Some(path) => series_context_at(rpc, keeper, spec, deployed_series(path, genesis, spec)?)?,
+        None => series_context(rpc, keeper, spec)?,
+    };
     let limits =
         plan_limits(rpc, args.windows_ahead, args.seed_amount).map_err(|e| e.to_string())?;
     let hermes = HttpHermesClient::new(HERMES_PUBLIC_BASE, ApiKey::new(hermes_key()?));
@@ -198,6 +207,13 @@ fn run(
     };
     runner.run(stop_at);
     Ok(())
+}
+
+/// The series address `--deployments` records for `spec`, once the file's cluster is checked.
+fn deployed_series(path: &Path, genesis: &str, spec: &SeriesSpec) -> Result<Pubkey, String> {
+    let content = read_deployment(path)?;
+    check_deployment_genesis(&content, genesis, path)?;
+    deployed_series_address(&content, &spec.label())
 }
 
 fn hermes_key() -> Result<String, String> {

@@ -21,7 +21,8 @@ pub struct KeeperArgs {
     pub keypair: PathBuf,
     pub series: Vec<SeriesSpec>,
     pub rehearsal: bool,
-    /// Where `setup` writes the public addresses.
+    /// Where `setup` writes the public addresses; `run` reads its series address there
+    /// (else it derives it from the keypair, as `setup` made it).
     pub deployments: Option<PathBuf>,
     pub windows_ahead: u32,
     /// First deposit per market, in collateral base units (6 decimals).
