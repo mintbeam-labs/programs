@@ -19,9 +19,14 @@ use mintbeam_keeper::hermes_client::{ApiKey, HttpHermesClient, HERMES_PUBLIC_BAS
 use mintbeam_keeper::hermes_throttle::PostThrottle;
 use mintbeam_keeper::keeper_session::{plan_limits, series_context};
 use mintbeam_keeper::keypair_file::load_keypair;
+use mintbeam_keeper::open_control::OpenControl;
+use mintbeam_keeper::open_gate::SpendingBounds;
+use mintbeam_keeper::open_ledger::{opened_round_starts, OpenLedger};
 use mintbeam_keeper::round_executor::RoundExecutor;
+use mintbeam_keeper::round_planner::PlanLimits;
 use mintbeam_keeper::round_runner::RoundRunner;
 use mintbeam_keeper::round_snapshot::SnapshotReader;
+use mintbeam_keeper::round_transactions::SeriesContext;
 use mintbeam_keeper::setup_runner::run_setup;
 use serde_json::Value;
 use solana_keypair::Keypair;
@@ -143,10 +148,7 @@ fn run(
     let ctx = series_context(rpc, keeper, spec)?;
     let limits =
         plan_limits(rpc, args.windows_ahead, args.seed_amount).map_err(|e| e.to_string())?;
-    let key = std::env::var("PYTH_API_KEY").map_err(|_| {
-        "PYTH_API_KEY is not set, expected the Hermes key in the environment".to_string()
-    })?;
-    let hermes = HttpHermesClient::new(HERMES_PUBLIC_BASE, ApiKey::new(key));
+    let hermes = HttpHermesClient::new(HERMES_PUBLIC_BASE, ApiKey::new(hermes_key()?));
     let (sender, throttle, clock) = (
         TransactionSender::new(rpc, &ThreadWaiter, keeper),
         PostThrottle::default(),
@@ -167,14 +169,11 @@ fn run(
         keeper,
         windows_ahead: args.windows_ahead,
     };
-    let stop_at = match args.run_secs {
-        Some(secs) => Some(clock.unix_now().map_err(|e| e.to_string())? + secs),
-        None => None,
-    };
-    eprintln!(
-        "series:   {} at {}, open cost bound {} lamports",
-        ctx.label, ctx.facts.address, limits.open_cost
-    );
+    let now = clock.unix_now().map_err(|e| e.to_string())?;
+    let stop_at = args.run_secs.map(|secs| now + secs);
+    let ledger = open_ledger(rpc, keeper, &ctx, now, args.windows_ahead)?;
+    let opening = OpenControl::new(None, spending_bounds(args), ledger, log, &ctx.label);
+    print_run_settings(&ctx, &limits, args);
     let runner = RoundRunner {
         executor,
         reader,
@@ -182,7 +181,45 @@ fn run(
         waiter: &ThreadWaiter,
         log,
         limits,
+        opening,
     };
     runner.run(stop_at);
     Ok(())
+}
+
+fn hermes_key() -> Result<String, String> {
+    std::env::var("PYTH_API_KEY")
+        .map_err(|_| "PYTH_API_KEY is not set, expected the Hermes key in the environment".into())
+}
+
+fn spending_bounds(args: &KeeperArgs) -> SpendingBounds {
+    SpendingBounds {
+        max_opens_per_day: args.max_opens_per_day,
+        balance_floor_lamports: args.balance_floor_lamports,
+    }
+}
+
+/// The rounds opened in the last day, read from chain so a restart keeps the daily cap.
+fn open_ledger(
+    rpc: &HttpSolanaRpc,
+    keeper: &Keypair,
+    ctx: &SeriesContext,
+    now: i64,
+    windows_ahead: u32,
+) -> Result<OpenLedger, String> {
+    let starts = opened_round_starts(rpc, keeper, &ctx.facts, now, windows_ahead)
+        .map_err(|e| e.to_string())?;
+    eprintln!("opened:   {} rounds in the last 24 h", starts.len());
+    Ok(OpenLedger::with_starts(starts))
+}
+
+fn print_run_settings(ctx: &SeriesContext, limits: &PlanLimits, args: &KeeperArgs) {
+    eprintln!(
+        "series:   {} at {}, open cost bound {} lamports",
+        ctx.label, ctx.facts.address, limits.open_cost
+    );
+    eprintln!(
+        "bounds:   at most {} opens per 24 h, balance floor {} lamports, {} window(s) ahead",
+        args.max_opens_per_day, args.balance_floor_lamports, args.windows_ahead
+    );
 }

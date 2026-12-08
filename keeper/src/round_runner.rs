@@ -5,8 +5,9 @@ use std::time::Duration;
 
 use crate::action_log::{ActionEntry, ActionLog};
 use crate::chain::{ChainClock, RpcError, Waiter};
+use crate::open_control::OpenControl;
 use crate::round_executor::RoundExecutor;
-use crate::round_planner::{plan_series, OpenAllowance, PlanLimits, RoundAction};
+use crate::round_planner::{plan_series, PlanLimits, RoundAction};
 use crate::round_snapshot::SnapshotReader;
 
 /// Pause between ticks with nothing to do; a boundary is posted within this of its due time.
@@ -22,6 +23,8 @@ pub struct RoundRunner<'a> {
     pub waiter: &'a dyn Waiter,
     pub log: &'a dyn ActionLog,
     pub limits: PlanLimits,
+    /// Demand and the spending bounds: how much each tick may open.
+    pub opening: OpenControl<'a>,
 }
 
 impl RoundRunner<'_> {
@@ -31,7 +34,10 @@ impl RoundRunner<'_> {
     pub fn tick(&self) -> Result<Vec<RoundAction>, RpcError> {
         let now = self.clock.unix_now()?;
         let snapshot = self.reader.read(&self.executor.ctx.facts, now)?;
-        let actions = plan_series(&snapshot, now, &self.limits, OpenAllowance::UNLIMITED);
+        let allowance = self
+            .opening
+            .allowance(&snapshot, now, self.limits.open_cost);
+        let actions = plan_series(&snapshot, now, &self.limits, allowance);
         for action in &actions {
             self.executor.execute(action, &snapshot, now);
         }
@@ -81,15 +87,19 @@ mod tests {
     use solana_signer::Signer;
 
     use crate::action_log::MemoryLog;
-    use crate::chain::clock::CLOCK_SYSVAR;
     use crate::chain::fakes::{FakeSolanaRpc, FixedClock, NoWait};
     use crate::chain::sender::TransactionSender;
     use crate::chain::ChainAccount;
     use crate::feed_id::FeedId;
     use crate::hermes_client::FixtureHermes;
     use crate::hermes_throttle::PostThrottle;
+    use crate::open_gate::SpendingBounds;
+    use crate::open_ledger::OpenLedger;
     use crate::round_snapshot::SeriesFacts;
     use crate::round_transactions::SeriesContext;
+
+    const OPEN_COST: u64 = 30_000_000;
+    const FLOOR: u64 = 250_000_000;
 
     fn context(keeper: &Keypair) -> SeriesContext {
         SeriesContext {
@@ -115,105 +125,139 @@ mod tests {
         PlanLimits {
             windows_ahead: 2,
             seed_amount: 1_000_000,
-            open_cost: 30_000_000,
+            open_cost: OPEN_COST,
             authority_reserve: 890_880,
             post_delay_secs: 2,
+        }
+    }
+
+    /// The fakes one runner needs, owned by the test; the keeper holds `payer_lamports`.
+    struct Rig {
+        keeper: Keypair,
+        rpc: FakeSolanaRpc,
+        log: MemoryLog,
+        ctx: SeriesContext,
+        hermes: FixtureHermes,
+        throttle: PostThrottle,
+    }
+
+    impl Rig {
+        fn with_payer(payer_lamports: u64) -> Self {
+            let (keeper, rpc) = (Keypair::new(), FakeSolanaRpc::default());
+            let wallet = ChainAccount {
+                lamports: payer_lamports,
+                owner: Pubkey::default(),
+                data: vec![],
+            };
+            rpc.put(keeper.pubkey(), wallet);
+            Rig {
+                ctx: context(&keeper),
+                keeper,
+                rpc,
+                log: MemoryLog::default(),
+                hermes: FixtureHermes::default(),
+                throttle: PostThrottle::default(),
+            }
+        }
+
+        /// Build a runner at chain time `now` under `bounds` and hand it to `check`.
+        fn run_with(&self, now: i64, bounds: SpendingBounds, check: impl FnOnce(&RoundRunner)) {
+            let sender = TransactionSender::new(&self.rpc, &NoWait, &self.keeper);
+            let executor = RoundExecutor {
+                ctx: &self.ctx,
+                keeper: &self.keeper,
+                rpc: &self.rpc,
+                sender: &sender,
+                hermes: &self.hermes,
+                throttle: &self.throttle,
+                log: &self.log,
+                seed_amount: 1_000_000,
+            };
+            let reader = SnapshotReader {
+                rpc: &self.rpc,
+                keeper: &self.keeper,
+                windows_ahead: 2,
+            };
+            let ledger = OpenLedger::default();
+            let opening = OpenControl::new(None, bounds, ledger, &self.log, &self.ctx.label);
+            let clock = FixedClock::at(now);
+            let runner = RoundRunner {
+                executor,
+                reader,
+                clock: &clock,
+                waiter: &NoWait,
+                log: &self.log,
+                limits: limits(),
+                opening,
+            };
+            check(&runner);
+        }
+
+        fn logged(&self) -> Vec<(&'static str, &'static str)> {
+            let entries = self.log.entries.borrow();
+            entries.iter().map(|e| (e.action, e.status)).collect()
+        }
+    }
+
+    fn bounds() -> SpendingBounds {
+        SpendingBounds {
+            max_opens_per_day: 24,
+            balance_floor_lamports: FLOOR,
         }
     }
 
     /// One tick on an empty chain: fund the authority, mint collateral, open two rounds.
     #[test]
     fn a_tick_on_an_empty_series_funds_mints_and_opens_ahead() {
-        let (keeper, rpc, log) = (
-            Keypair::new(),
-            FakeSolanaRpc::default(),
-            MemoryLog::default(),
-        );
-        let ctx = context(&keeper);
-        let (hermes, throttle) = (FixtureHermes::default(), PostThrottle::default());
-        let sender = TransactionSender::new(&rpc, &NoWait, &keeper);
-        let executor = RoundExecutor {
-            ctx: &ctx,
-            keeper: &keeper,
-            rpc: &rpc,
-            sender: &sender,
-            hermes: &hermes,
-            throttle: &throttle,
-            log: &log,
-            seed_amount: 1_000_000,
+        let rig = Rig::with_payer(10_000_000_000);
+        rig.run_with(1_000, bounds(), |runner| {
+            let actions = runner.tick().unwrap();
+            assert_eq!(actions.len(), 4, "{actions:?}");
+        });
+        let names: Vec<&str> = rig.logged().iter().map(|(action, _)| *action).collect();
+        let expected = [
+            "open_gate",
+            "fund_market_authority",
+            "mint_collateral",
+            "open_round",
+            "open_round",
+        ];
+        assert_eq!(names, expected);
+        assert_eq!(rig.rpc.sent().len(), 4);
+    }
+
+    #[test]
+    fn a_payer_at_the_floor_opens_nothing_and_says_why_once() {
+        let rig = Rig::with_payer(FLOOR + OPEN_COST - 1);
+        rig.run_with(1_000, bounds(), |runner| {
+            assert!(runner.tick().unwrap().is_empty());
+            assert!(runner.tick().unwrap().is_empty());
+        });
+        assert_eq!(rig.logged(), vec![("open_gate", "paused")]);
+        assert!(rig.rpc.sent().is_empty());
+    }
+
+    #[test]
+    fn the_daily_cap_limits_a_tick_to_what_is_left() {
+        let rig = Rig::with_payer(10_000_000_000);
+        let one = SpendingBounds {
+            max_opens_per_day: 1,
+            ..bounds()
         };
-        let reader = SnapshotReader {
-            rpc: &rpc,
-            keeper: &keeper,
-            windows_ahead: 2,
-        };
-        let clock = FixedClock::at(1_000);
-        let runner = RoundRunner {
-            executor,
-            reader,
-            clock: &clock,
-            waiter: &NoWait,
-            log: &log,
-            limits: limits(),
-        };
-        let actions = runner.tick().unwrap();
-        assert_eq!(actions.len(), 4, "{actions:?}");
-        let names: Vec<&str> = log.entries.borrow().iter().map(|e| e.action).collect();
-        assert_eq!(
-            names,
-            vec![
-                "fund_market_authority",
-                "mint_collateral",
-                "open_round",
-                "open_round"
-            ]
-        );
-        assert_eq!(rpc.sent().len(), 4);
-        let _ = (
-            CLOCK_SYSVAR,
-            ChainAccount {
-                lamports: 0,
-                owner: Pubkey::default(),
-                data: vec![],
-            },
-        );
+        rig.run_with(1_000, one, |runner| {
+            let opens = runner.tick().unwrap();
+            let count = opens
+                .iter()
+                .filter(|a| matches!(a, RoundAction::OpenRound { .. }))
+                .count();
+            assert_eq!(count, 1, "{opens:?}");
+        });
     }
 
     #[test]
     fn the_loop_stops_once_the_chain_clock_passes_the_stop_time() {
-        let (keeper, rpc, log) = (
-            Keypair::new(),
-            FakeSolanaRpc::default(),
-            MemoryLog::default(),
-        );
-        let ctx = context(&keeper);
-        let (hermes, throttle) = (FixtureHermes::default(), PostThrottle::default());
-        let sender = TransactionSender::new(&rpc, &NoWait, &keeper);
-        let executor = RoundExecutor {
-            ctx: &ctx,
-            keeper: &keeper,
-            rpc: &rpc,
-            sender: &sender,
-            hermes: &hermes,
-            throttle: &throttle,
-            log: &log,
-            seed_amount: 1_000_000,
-        };
-        let reader = SnapshotReader {
-            rpc: &rpc,
-            keeper: &keeper,
-            windows_ahead: 2,
-        };
-        let clock = FixedClock::at(2_000);
-        let runner = RoundRunner {
-            executor,
-            reader,
-            clock: &clock,
-            waiter: &NoWait,
-            log: &log,
-            limits: limits(),
-        };
-        runner.run(Some(1_999));
-        assert!(rpc.sent().is_empty(), "no tick ran after the stop time");
+        let rig = Rig::with_payer(10_000_000_000);
+        rig.run_with(2_000, bounds(), |runner| runner.run(Some(1_999)));
+        assert!(rig.rpc.sent().is_empty(), "no tick ran after the stop time");
     }
 }

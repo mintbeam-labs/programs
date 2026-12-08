@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use crate::config::{parse_series_spec, SeriesSpec, DEFAULT_SERIES};
+use crate::open_gate::{DEFAULT_BALANCE_FLOOR_LAMPORTS, DEFAULT_MAX_OPENS_PER_DAY};
 
 /// What to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,12 +28,17 @@ pub struct KeeperArgs {
     pub seed_amount: u64,
     /// Stop `run` after this many seconds of chain time.
     pub run_secs: Option<i64>,
+    /// Most rounds `run` opens in any rolling 24 hours.
+    pub max_opens_per_day: u32,
+    /// `run` opens only while the payer keeps at least this many lamports after the open.
+    pub balance_floor_lamports: u64,
 }
 
 /// Usage text for errors and `--help`.
 pub const USAGE: &str = "usage: mintbeam-keeper <setup|run> --url <rpc> --keypair <file> \
 [--series SYMBOL:WINDOW_SECS]... [--rehearsal] [--deployments <file>] \
-[--windows-ahead N] [--seed <base units>] [--run-secs N]";
+[--windows-ahead N] [--seed <base units>] [--run-secs N] [--max-opens-per-day N] \
+[--balance-floor-lamports N]";
 
 const DEFAULT_WINDOWS_AHEAD: u32 = 2;
 /// 100 test-collateral units: small liquidity.
@@ -70,6 +76,8 @@ struct Partial {
     windows_ahead: Option<u32>,
     seed_amount: Option<u64>,
     run_secs: Option<i64>,
+    max_opens_per_day: Option<u32>,
+    balance_floor_lamports: Option<u64>,
 }
 
 impl Partial {
@@ -88,6 +96,8 @@ impl Partial {
             "--windows-ahead" => self.windows_ahead = Some(number(flag, value)?),
             "--seed" => self.seed_amount = Some(number(flag, value)?),
             "--run-secs" => self.run_secs = Some(number(flag, value)?),
+            "--max-opens-per-day" => self.max_opens_per_day = Some(number(flag, value)?),
+            "--balance-floor-lamports" => self.balance_floor_lamports = Some(number(flag, value)?),
             _ => return Err(format!("unknown flag '{flag}'; {USAGE}")),
         }
         Ok(2)
@@ -114,6 +124,10 @@ impl Partial {
             windows_ahead: self.windows_ahead.unwrap_or(DEFAULT_WINDOWS_AHEAD),
             seed_amount: self.seed_amount.unwrap_or(DEFAULT_SEED_AMOUNT),
             run_secs: self.run_secs,
+            max_opens_per_day: self.max_opens_per_day.unwrap_or(DEFAULT_MAX_OPENS_PER_DAY),
+            balance_floor_lamports: self
+                .balance_floor_lamports
+                .unwrap_or(DEFAULT_BALANCE_FLOOR_LAMPORTS),
         })
     }
 }
@@ -144,6 +158,10 @@ mod tests {
             (parsed.windows_ahead, parsed.seed_amount, parsed.rehearsal),
             (2, 100_000_000, false)
         );
+        assert_eq!(
+            (parsed.max_opens_per_day, parsed.balance_floor_lamports),
+            (24, 250_000_000)
+        );
     }
 
     #[test]
@@ -170,7 +188,7 @@ mod tests {
 
     #[test]
     fn every_flag_is_read() {
-        let text = "setup --url u --keypair k --series ETH/USD:900 --rehearsal --deployments d.json --windows-ahead 1 --seed 5 --run-secs 60";
+        let text = "setup --url u --keypair k --series ETH/USD:900 --rehearsal --deployments d.json --windows-ahead 1 --seed 5 --run-secs 60 --max-opens-per-day 3 --balance-floor-lamports 7";
         let parsed = parse_args(&args(text)).unwrap();
         assert_eq!(parsed.series[0].window_secs, 900);
         assert_eq!(parsed.deployments, Some(PathBuf::from("d.json")));
@@ -182,6 +200,10 @@ mod tests {
                 parsed.rehearsal
             ),
             (1, 5, Some(60), true)
+        );
+        assert_eq!(
+            (parsed.max_opens_per_day, parsed.balance_floor_lamports),
+            (3, 7)
         );
     }
 }

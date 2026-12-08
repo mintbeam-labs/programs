@@ -23,7 +23,7 @@ pub struct ActionEntry {
     pub round: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boundary_ts: Option<i64>,
-    /// `ok`, `failed` or `skipped`.
+    /// `ok`, `failed` or `skipped`; the opening gate logs `open` or `paused`.
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,

@@ -294,7 +294,14 @@ fn posting_addresses(series: &SeriesFacts, keeper: &Keypair, boundary_ts: i64) -
     ]
 }
 
-fn market_attempts(keeper: &Keypair, series: &Pubkey, start_ts: i64) -> Vec<(u64, Pubkey)> {
+/// The market id of each attempt for the round at `start_ts`, with its AMM market address.
+///
+/// Example: `market_attempts(&keeper, &series.address, 1_200)[0].1`.
+pub(crate) fn market_attempts(
+    keeper: &Keypair,
+    series: &Pubkey,
+    start_ts: i64,
+) -> Vec<(u64, Pubkey)> {
     (0..MARKET_ID_ATTEMPTS)
         .map(|attempt| market_id_candidate(keeper, series, start_ts, attempt))
         .map(|id| (id, amm_market_addresses(id).market))
