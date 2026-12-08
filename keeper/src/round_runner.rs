@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::action_log::{ActionEntry, ActionLog};
 use crate::chain::{ChainClock, RpcError, Waiter};
 use crate::round_executor::RoundExecutor;
-use crate::round_planner::{plan_series, PlanLimits, RoundAction};
+use crate::round_planner::{plan_series, OpenAllowance, PlanLimits, RoundAction};
 use crate::round_snapshot::SnapshotReader;
 
 /// Pause between ticks with nothing to do; a boundary is posted within this of its due time.
@@ -31,7 +31,7 @@ impl RoundRunner<'_> {
     pub fn tick(&self) -> Result<Vec<RoundAction>, RpcError> {
         let now = self.clock.unix_now()?;
         let snapshot = self.reader.read(&self.executor.ctx.facts, now)?;
-        let actions = plan_series(&snapshot, now, &self.limits);
+        let actions = plan_series(&snapshot, now, &self.limits, OpenAllowance::UNLIMITED);
         for action in &actions {
             self.executor.execute(action, &snapshot, now);
         }

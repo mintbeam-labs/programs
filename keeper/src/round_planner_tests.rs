@@ -91,7 +91,7 @@ fn with(rounds: Vec<RoundFacts>, boundaries: Vec<BoundaryFacts>) -> SeriesSnapsh
 }
 
 fn plan(snapshot: &SeriesSnapshot, now: i64) -> Vec<RoundAction> {
-    plan_series(snapshot, now, &limits())
+    plan_series(snapshot, now, &limits(), OpenAllowance::UNLIMITED)
 }
 
 #[test]
@@ -356,4 +356,67 @@ fn a_resolved_round_closes_after_retention() {
     let close = RoundAction::CloseRound { start_ts: 1_200 };
     assert!(!plan(&snapshot, 1_700 + 419).contains(&close));
     assert!(plan(&snapshot, 1_700 + 420).contains(&close));
+}
+
+#[test]
+fn an_allowance_of_one_opens_only_the_nearest_window_and_funds_only_it() {
+    let snapshot = SeriesSnapshot {
+        market_authority_lamports: 0,
+        keeper_collateral: 0,
+        ..empty_snapshot()
+    };
+    let one = OpenAllowance {
+        opens: 1,
+        seeds: true,
+    };
+    let actions = plan_series(&snapshot, 1_000, &limits(), one);
+    assert_eq!(
+        actions,
+        vec![
+            RoundAction::FundMarketAuthority {
+                lamports: 890_880 + 30_000_000
+            },
+            RoundAction::MintCollateral {
+                amount: 100_000_000
+            },
+            RoundAction::OpenRound {
+                start_ts: 1_200,
+                market_id: 1_004
+            },
+        ]
+    );
+}
+
+#[test]
+fn settle_only_still_posts_and_closes_but_opens_and_seeds_nothing() {
+    let unseeded = RoundFacts {
+        keeper_seeded: false,
+        ..round(1_500)
+    };
+    let resolved = RoundFacts {
+        outcome: RoundOutcome::Up,
+        resolved_at: 300,
+        ..round(0)
+    };
+    let snapshot = SeriesSnapshot {
+        free_market_ids: empty_snapshot().free_market_ids,
+        ..with(vec![resolved, round(900), unseeded], vec![boundary(1_200)])
+    };
+    let actions = plan_series(&snapshot, 1_210, &limits(), OpenAllowance::SETTLE_ONLY);
+    assert!(actions.contains(&RoundAction::PostPrice { boundary_ts: 1_200 }));
+    assert!(actions.contains(&RoundAction::CloseRound { start_ts: 0 }));
+    assert!(!actions.iter().any(grows), "{actions:?}");
+    let open = plan_series(&snapshot, 1_210, &limits(), OpenAllowance::UNLIMITED);
+    assert!(open.iter().any(grows), "the same chain grows when allowed");
+}
+
+/// An action that adds a round or liquidity, or pays ahead for one.
+fn grows(action: &RoundAction) -> bool {
+    matches!(
+        action,
+        RoundAction::OpenRound { .. }
+            | RoundAction::SeedRound { .. }
+            | RoundAction::FundMarketAuthority { .. }
+            | RoundAction::MintCollateral { .. }
+    )
 }

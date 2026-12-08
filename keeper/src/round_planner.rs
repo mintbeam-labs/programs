@@ -69,25 +69,65 @@ pub struct PlanLimits {
     pub post_delay_secs: i64,
 }
 
+/// How far one tick may grow the series: at most `opens` new rounds, and whether it may
+/// seed rounds that lack the keeper's deposit. Demand and the spending bounds decide it
+/// (`open_gate`); settling what exists (post, capture, resolve, close, reclaim) never
+/// depends on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenAllowance {
+    pub opens: u32,
+    pub seeds: bool,
+}
+
+impl OpenAllowance {
+    /// No limit: every window ahead the program accepts is opened.
+    pub const UNLIMITED: OpenAllowance = OpenAllowance {
+        opens: u32::MAX,
+        seeds: true,
+    };
+    /// Nothing new, settle only.
+    pub const SETTLE_ONLY: OpenAllowance = OpenAllowance {
+        opens: 0,
+        seeds: false,
+    };
+}
+
 /// Every action for one series at chain time `now`, in execution order.
 ///
-/// Example: `plan_series(&snapshot, clock.unix_now()?, &limits)`.
-pub fn plan_series(snapshot: &SeriesSnapshot, now: i64, limits: &PlanLimits) -> Vec<RoundAction> {
-    let opens = plan_opens(snapshot, now, limits.windows_ahead);
-    let seeds = plan_seeds(snapshot, now);
-    let mut actions: Vec<RoundAction> = authority_top_up(snapshot, opens.len() as u64, limits)
-        .into_iter()
-        .chain(collateral_top_up(
-            snapshot,
-            (opens.len() + seeds.len()) as u64,
-            limits,
-        ))
-        .collect();
-    actions.extend(opens);
-    actions.extend(seeds);
+/// Example: `plan_series(&snapshot, clock.unix_now()?, &limits, OpenAllowance::UNLIMITED)`.
+pub fn plan_series(
+    snapshot: &SeriesSnapshot,
+    now: i64,
+    limits: &PlanLimits,
+    allowance: OpenAllowance,
+) -> Vec<RoundAction> {
+    let mut actions = plan_growth(snapshot, now, limits, allowance);
     actions.extend(plan_boundaries(snapshot, now, limits.post_delay_secs));
     actions.extend(plan_resolutions(snapshot, now));
     actions.extend(plan_closes(snapshot, now));
+    actions
+}
+
+/// Opens and seeds within `allowance`, preceded by the funding and collateral they need.
+fn plan_growth(
+    snapshot: &SeriesSnapshot,
+    now: i64,
+    limits: &PlanLimits,
+    allowance: OpenAllowance,
+) -> Vec<RoundAction> {
+    let mut opens = plan_opens(snapshot, now, limits.windows_ahead);
+    opens.truncate(usize::try_from(allowance.opens).unwrap_or(usize::MAX));
+    let seeds = match allowance.seeds {
+        true => plan_seeds(snapshot, now),
+        false => Vec::new(),
+    };
+    let deposits = (opens.len() + seeds.len()) as u64;
+    let mut actions: Vec<RoundAction> = authority_top_up(snapshot, opens.len() as u64, limits)
+        .into_iter()
+        .chain(collateral_top_up(snapshot, deposits, limits))
+        .collect();
+    actions.extend(opens);
+    actions.extend(seeds);
     actions
 }
 
