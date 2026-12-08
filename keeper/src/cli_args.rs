@@ -32,15 +32,21 @@ pub struct KeeperArgs {
     pub max_opens_per_day: u32,
     /// `run` opens only while the payer keeps at least this many lamports after the open.
     pub balance_floor_lamports: u64,
+    /// When set, `run` opens rounds only while this URL says the series is wanted.
+    pub demand_url: Option<String>,
 }
 
 /// Usage text for errors and `--help`.
 pub const USAGE: &str = "usage: mintbeam-keeper <setup|run> --url <rpc> --keypair <file> \
 [--series SYMBOL:WINDOW_SECS]... [--rehearsal] [--deployments <file>] \
 [--windows-ahead N] [--seed <base units>] [--run-secs N] [--max-opens-per-day N] \
-[--balance-floor-lamports N]";
+[--balance-floor-lamports N] [--demand-url <url>]";
 
 const DEFAULT_WINDOWS_AHEAD: u32 = 2;
+/// With demand, one window ahead: demand that appears inside a window can only open the
+/// next one anyway (a round opens before its start), and nothing is opened further ahead
+/// than a visitor will see.
+const DEMAND_WINDOWS_AHEAD: u32 = 1;
 /// 100 test-collateral units: small liquidity.
 const DEFAULT_SEED_AMOUNT: u64 = 100_000_000;
 
@@ -78,6 +84,7 @@ struct Partial {
     run_secs: Option<i64>,
     max_opens_per_day: Option<u32>,
     balance_floor_lamports: Option<u64>,
+    demand_url: Option<String>,
 }
 
 impl Partial {
@@ -90,6 +97,7 @@ impl Partial {
         let value = value.ok_or_else(|| format!("flag '{flag}' needs a value; {USAGE}"))?;
         match flag {
             "--url" => self.url = Some(value.clone()),
+            "--demand-url" => self.demand_url = Some(value.clone()),
             "--keypair" => self.keypair = Some(PathBuf::from(value)),
             "--series" => self.series.push(parse_series_spec(value)?),
             "--deployments" => self.deployments = Some(PathBuf::from(value)),
@@ -121,13 +129,17 @@ impl Partial {
             series,
             rehearsal: self.rehearsal,
             deployments: self.deployments,
-            windows_ahead: self.windows_ahead.unwrap_or(DEFAULT_WINDOWS_AHEAD),
+            windows_ahead: self.windows_ahead.unwrap_or(match self.demand_url {
+                Some(_) => DEMAND_WINDOWS_AHEAD,
+                None => DEFAULT_WINDOWS_AHEAD,
+            }),
             seed_amount: self.seed_amount.unwrap_or(DEFAULT_SEED_AMOUNT),
             run_secs: self.run_secs,
             max_opens_per_day: self.max_opens_per_day.unwrap_or(DEFAULT_MAX_OPENS_PER_DAY),
             balance_floor_lamports: self
                 .balance_floor_lamports
                 .unwrap_or(DEFAULT_BALANCE_FLOOR_LAMPORTS),
+            demand_url: self.demand_url,
         })
     }
 }
@@ -162,6 +174,21 @@ mod tests {
             (parsed.max_opens_per_day, parsed.balance_floor_lamports),
             (24, 250_000_000)
         );
+    }
+
+    #[test]
+    fn demand_mode_keeps_one_window_ahead_unless_told_otherwise() {
+        let text = "run --url u --keypair k --demand-url https://site.example/demand";
+        let parsed = parse_args(&args(text)).unwrap();
+        assert_eq!(
+            parsed.demand_url.as_deref(),
+            Some("https://site.example/demand")
+        );
+        assert_eq!(parsed.windows_ahead, 1);
+        let told = parse_args(&args(&format!("{text} --windows-ahead 2"))).unwrap();
+        assert_eq!(told.windows_ahead, 2);
+        let without = parse_args(&args("run --url u --keypair k")).unwrap();
+        assert_eq!((without.demand_url, without.windows_ahead), (None, 2));
     }
 
     #[test]

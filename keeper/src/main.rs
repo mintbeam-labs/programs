@@ -11,6 +11,8 @@ use mintbeam_keeper::chain::sender::TransactionSender;
 use mintbeam_keeper::chain::{ChainClock, SolanaRpc, ThreadWaiter};
 use mintbeam_keeper::cli_args::{parse_args, Command, KeeperArgs};
 use mintbeam_keeper::cluster_guard::{check_cluster, ClusterKind};
+use mintbeam_keeper::demand_client::{DemandToken, HttpDemandClient, DEMAND_TOKEN_VAR};
+use mintbeam_keeper::demand_poller::{DemandPoller, DEMAND_POLL_INTERVAL_MS};
 use mintbeam_keeper::deployment_file::{deployment_json, read_deployment, write_deployment};
 use mintbeam_keeper::dex_cli::{run_read_dex, run_register_dex};
 use mintbeam_keeper::dex_cli_args::{parse_dex_args, DexCommand};
@@ -28,6 +30,7 @@ use mintbeam_keeper::round_runner::RoundRunner;
 use mintbeam_keeper::round_snapshot::SnapshotReader;
 use mintbeam_keeper::round_transactions::SeriesContext;
 use mintbeam_keeper::setup_runner::run_setup;
+use mintbeam_keeper::wall_clock::SystemWallClock;
 use serde_json::Value;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -172,7 +175,17 @@ fn run(
     let now = clock.unix_now().map_err(|e| e.to_string())?;
     let stop_at = args.run_secs.map(|secs| now + secs);
     let ledger = open_ledger(rpc, keeper, &ctx, now, args.windows_ahead)?;
-    let opening = OpenControl::new(None, spending_bounds(args), ledger, log, &ctx.label);
+    let demand_client = args.demand_url.as_deref().map(demand_client);
+    let poller = demand_client
+        .as_ref()
+        .map(|client| DemandPoller::new(client, &SystemWallClock, &ctx.label));
+    let opening = OpenControl::new(
+        poller.as_ref(),
+        spending_bounds(args),
+        ledger,
+        log,
+        &ctx.label,
+    );
     print_run_settings(&ctx, &limits, args);
     let runner = RoundRunner {
         executor,
@@ -190,6 +203,18 @@ fn run(
 fn hermes_key() -> Result<String, String> {
     std::env::var("PYTH_API_KEY")
         .map_err(|_| "PYTH_API_KEY is not set, expected the Hermes key in the environment".into())
+}
+
+/// The demand URL's client, with the bearer token from the environment if one is set.
+fn demand_client(url: &str) -> HttpDemandClient {
+    let token = DemandToken::from_env_value(std::env::var(DEMAND_TOKEN_VAR).ok());
+    eprintln!(
+        "demand:   {} every {} s, token {}",
+        endpoint_label(url),
+        DEMAND_POLL_INTERVAL_MS / 1_000,
+        if token.is_some() { "set" } else { "not set" }
+    );
+    HttpDemandClient::new(url, token)
 }
 
 fn spending_bounds(args: &KeeperArgs) -> SpendingBounds {
