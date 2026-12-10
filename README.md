@@ -182,6 +182,11 @@ target/release/mintbeam-keeper register-mainnet-majors --keypair .keys/mainnet-p
   --max-spend-lamports 10000000
 ```
 
+The ceilings above fit the current binary at mainnet's rent of 2,575 lamports per byte (feature
+SIMD-0437-3, active since epoch 1110; read 2026-12-10): the dry run estimated 797,469,975
+lamports for the deploy and 2,857,800 for the three feeds. Rent follows feature gates (a cut
+to 1,322 and a return to 6,960 are both pending), so set each ceiling from its dry run.
+
 `deploy-mainnet.sh` builds the mainnet binary (`target/mainnet/`) and, before sending, checks
 and prints: mainnet's genesis hash; the three key files against their addresses (below); that
 the mainnet `declare_id!` is `MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE` and the program
