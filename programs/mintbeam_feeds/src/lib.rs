@@ -7,7 +7,6 @@
 //! Prices come from external oracles through `price_source` (Pyth Core pull for
 //! majors; a mock oracle for local tests). This program never sees an HTTP API.
 #![allow(unexpected_cfgs)]
-
 pub mod asset_binding;
 pub mod constants;
 pub mod dex_math;
@@ -19,6 +18,7 @@ pub mod pool_source;
 pub mod price_math;
 pub mod price_source;
 pub mod quote_rules;
+mod security_txt;
 pub mod state;
 
 use anchor_lang::prelude::*;

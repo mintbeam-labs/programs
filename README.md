@@ -355,3 +355,6 @@ outside `--rehearsal`, and `read-dex`, `find-pool` and `register-pool` only read
 print an unsigned transaction. The Hermes
 API key lives only in `.env.pyth` (git-ignored, mode 600); no file in the repository
 contains it.
+
+Report a vulnerability as [SECURITY.md](SECURITY.md) describes. The feeds binary carries the
+same contact in its `security.txt` (`programs/mintbeam_feeds/src/security_txt.rs`).
