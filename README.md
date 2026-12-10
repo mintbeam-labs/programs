@@ -136,7 +136,7 @@ layout changes, `find-pool`, unsigned registration transactions and the local fo
 | `tests/` | Integration test crate: `src/` holds the harness and instruction builders (our programs, the AMM, the Pyth receiver and Wormhole), `tests/` the scenarios. |
 | `tests/mock_oracle` | Test double only: price accounts shaped like an oracle's, for the mock-price tests. Not in `Anchor.toml`, so `anchor build` and `anchor deploy` never touch it. |
 | `tests/fixtures/` | Throwaway key, local CLI config, dumped third-party binaries, and real Pyth updates and mainnet accounts in `pyth/` (see the READMEs). |
-| `scripts/` | `test.sh` (every test), `deploy-devnet.sh` (devnet deploy, below) and `solana-devnet.yml` (the project-local CLI config it passes with `-C`). |
+| `scripts/` | `test.sh` (every test); `deploy-devnet.sh` and `deploy-mainnet.sh` (below) on the checks they share in `deploy_lib.sh`, with `solana-devnet.yml` and `solana-mainnet.yml` (the project-local CLI configs they pass with `-C`); `program_ids.py` (the id each cluster gets, checked inside a binary); `rehearse-mainnet.sh` and `fork_rehearsal.py` (the mainnet rehearsal on a local fork). |
 | `idls/pm_amm.json` | The pm-AMM's published IDL, used by `declare_program!`. |
 | `vendor/pm-amm`, `vendor/pyth-crosschain` | Third-party source at the commits read (see `vendor/README.md`). |
 
@@ -165,6 +165,103 @@ Before sending anything, the script checks and prints:
 After each deploy it compares the on-chain binary's hash with the local build. To rehearse on a
 local fork (surfpool) with a throwaway key, run
 `scripts/deploy-devnet.sh --rehearsal --url http://127.0.0.1:<port> --payer <key>`.
+
+## Deploy Feeds to mainnet
+
+Only `mintbeam_feeds` goes to mainnet, with Mintbeam's own BTC/USD, ETH/USD and SOL/USD feeds;
+`mintbeam_predict` stays on devnet. Two commands, each with a dry run that sends nothing:
+
+```sh
+export SOLANA_RPC_URL=<mainnet rpc>   # or --url; only its scheme and host are ever printed
+scripts/deploy-mainnet.sh --dry-run --max-spend-lamports 850000000
+scripts/deploy-mainnet.sh --max-spend-lamports 850000000
+cargo build -p mintbeam_keeper --release --features mainnet
+target/release/mintbeam-keeper register-mainnet-majors --keypair .keys/mainnet-payer.json \
+  --max-spend-lamports 10000000 --dry-run
+target/release/mintbeam-keeper register-mainnet-majors --keypair .keys/mainnet-payer.json \
+  --max-spend-lamports 10000000
+```
+
+`deploy-mainnet.sh` builds the mainnet binary (`target/mainnet/`) and, before sending, checks
+and prints: mainnet's genesis hash; the three key files against their addresses (below); that
+the mainnet `declare_id!` is `MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE` and the program
+keypair holds it; a clean checkout of the program's sources (it prints the commit); that the
+binary is SBPF v3 and carries the mainnet id, and neither devnet's nor the test-only mock
+oracle's (so it was built without `mock-oracle`); that the Pyth receiver is
+deployed; that the id is free or already ours; the cost (rent from the cluster, every
+transaction with its priority fee, `--priority-fee`, default 20,000 micro-lamports per compute
+unit); that it fits under `--max-spend-lamports` and the payer's balance. While uploading it
+stops if the payer has spent more than the ceiling. Afterwards it compares the on-chain binary
+with the local build and prints the upgrade authority. Run again, it upgrades.
+`--close-buffers` gives back the rent of a buffer an interrupted upload left behind.
+
+`register-mainnet-majors` runs only from the keeper's `mainnet` build. It checks mainnet's
+genesis, that the key is the publisher and that Feeds is deployed under the owner's upgrade
+authority; reports each major's Pyth account (shard 0) against the feed limits (60 s age,
+50 bps confidence) by the cluster's clock, which does not stop registration; plans only the
+feeds that are missing (an existing one must match exactly); refuses an estimate (rent plus
+5,000 lamports per feed) above the ceiling or the balance; registers; simulates `read_price`
+of each major against the deployed program; and writes `deployments/mainnet.json` (program,
+publisher, upgrade authority, feeds and the Pyth accounts they read). A second run sends
+nothing. Pyth updates the shard-0 accounts of some feeds far less often than others: a feed
+whose account is older than 60 s refuses reads until someone posts a fresh update, and the
+command prints that refusal instead of a price. Announce the program only once its output
+shows a simulated read (`reads[].price`) equal to the Pyth account's price.
+
+To rehearse the whole path on a local surfpool fork with throwaway keys and a stand-in id,
+reading mainnet accounts once and sending nothing to any public cluster:
+`scripts/rehearse-mainnet.sh --scratch <folder outside the repository> [--port <port>]`.
+
+### Program id per cluster
+
+`programs/mintbeam_feeds/src/lib.rs` declares the devnet id for every build (tests, devnet,
+`mintbeam_predict`'s CPI) and the mainnet id only under the `mainnet` feature, which only
+`build_mainnet_feeds` (scripts/toolchain.sh) and the keeper's `mainnet` feature turn on. The
+default builds are byte-identical to the builds before the feature existed. `scripts/test.sh`
+reads the ids back from all three release binaries (`scripts/program_ids.py`): Feeds devnet,
+Feeds mainnet, and Predict, which must carry Feeds' devnet id and not the mainnet one. None
+may carry the mock oracle's id.
+
+The IDL `anchor build` writes (`target/idl/mintbeam_feeds.json`) names the devnet address. A
+mainnet client takes the address from `deployments/mainnet.json` (`programs.mintbeam_feeds`),
+not from the IDL; a Rust client that imports `mintbeam_feeds::ID` gets devnet's unless it
+enables the crate's `mainnet` feature. No IDL is published on chain.
+
+### Keys
+
+All in `.keys/` (git-ignored, mode 600), read by path and never printed:
+
+| File | Address | Role |
+|---|---|---|
+| `mainnet-payer.json` | `3JUPTgTadJ7E16gDF6c1VuSNCyqwAjKAFzThVp7tL8q9` | Pays the deploy and the feeds. As publisher it is the three feeds' authority and part of their addresses. |
+| `mainnet-upgrade-authority.json` | `CJ841sEqsA3rKPauVL7YPJpnSpjaG2xfwsqBWkZKqEwz` | Signs the deploy and every upgrade; owns the upload buffer. Needs no SOL (the payer pays) and nothing else: keep it offline. |
+| `mintbeam_feeds-mainnet-keypair.json` | `MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE` | The program id. Signs the first deploy only. |
+| `mintbeam_feeds-mainnet-buffer.json` | (new each upload) | The upload buffer, kept until its deploy succeeds so a rerun resumes it. |
+
+### What the upgrade authority can do
+
+It can replace the program's code at any time, which changes how every feed on it reads
+prices: anyone who holds it controls what every client of Feeds receives. It can also hand
+its role to another key, make the program immutable (`solana program set-upgrade-authority
+--final`), or close the program and take its rent (`solana program close`), which removes it.
+Short of replacing the code, it cannot sign as the publisher, change a registered feed's
+settings or move anyone's funds: the current code asks for the feed authority's signature.
+
+### Verify the binary
+
+Rebuild at the commit `deploy-mainnet.sh` printed and compare with what mainnet holds:
+
+```sh
+git checkout <commit>
+bash -c '. scripts/toolchain.sh && use_pinned_toolchain && build_mainnet_feeds'
+python3 scripts/program_ids.py check-elf target/mainnet/mintbeam_feeds.so mintbeam_feeds mainnet
+solana program dump MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE /tmp/mainnet-feeds.so --url <rpc>
+head -c "$(wc -c < target/mainnet/mintbeam_feeds.so)" /tmp/mainnet-feeds.so | shasum -a 256
+shasum -a 256 target/mainnet/mintbeam_feeds.so      # the two hashes must match
+solana program show MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE --url <rpc>   # the authority
+```
+
+The on-chain account is padded with zeros past the binary, hence `head -c`.
 
 ## Run the keeper
 
@@ -210,7 +307,18 @@ docker run -d --restart unless-stopped -e SOLANA_RPC_URL -e PYTH_API_KEY \
 
 ## Safety
 
-The tests run locally, and nothing reads `~/.config/solana`. Only `scripts/deploy-devnet.sh`
-writes to a public cluster, and only to devnet, when it is run without `--dry-run`. The Hermes
+The tests run locally, and nothing reads `~/.config/solana`. Three commands write to a public
+cluster, and only when run without `--dry-run`:
+
+- `scripts/deploy-devnet.sh`: both programs, to devnet only (it refuses any other genesis);
+- `scripts/deploy-mainnet.sh`: `mintbeam_feeds` alone (its deploy, upgrades and the closing of
+  its own upload buffer), to mainnet only, under a spending ceiling;
+- `mintbeam-keeper register-mainnet-majors`, from the keeper's `mainnet` build only: the three
+  majors' feed accounts under the publisher, to mainnet only, under a spending ceiling.
+
+Nothing else can write to mainnet: every other keeper command (`setup`, `run`, `register-dex`)
+refuses mainnet's genesis hash in every build, the keeper's `mainnet` build also refuses devnet
+outside `--rehearsal`, and `read-dex`, `find-pool` and `register-pool` only read, simulate or
+print an unsigned transaction. The Hermes
 API key lives only in `.env.pyth` (git-ignored, mode 600); no file in the repository
 contains it.
