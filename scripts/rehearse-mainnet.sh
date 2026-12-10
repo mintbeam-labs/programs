@@ -79,6 +79,7 @@ check_args() {
     case "$PORT" in '' | *[!0-9]*) die "--port got '$PORT', expected a number" ;; esac
     [ "$PORT" != "$SHARED_FORK_PORT" ] || die "--port $PORT is the shared fork's, expected another port"
     FORK="http://127.0.0.1:$PORT"
+    check_port_free
     mkdir -p "$SCRATCH/keys" "$SCRATCH/logs" "$SCRATCH/fork-logs"
 }
 
@@ -129,8 +130,21 @@ build_wrong_feeds() {
         >"$SCRATCH/logs/$folder.log" 2>&1
 }
 
+# Another rehearsal on the same port would be seeded and driven by this one: surfpool
+# cannot bind, exits, and the other fork answers in its place (seen on 2026-12-10).
+# Checked before the builds and again right before surfpool starts.
+check_port_free() {
+    ! fork_answers || die "$FORK already serves a cluster, expected a free port; pass another --port"
+}
+
+fork_answers() {
+    curl -s -m 2 -H 'Content-Type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}' \
+        "$FORK" | grep -q result
+}
+
 start_fork() {
     local name flags=()
+    check_port_free
     for name in payer visitor other-authority; do flags+=(--airdrop-keypair-path "$(key "$name")"); done
     surfpool start --offline --port "$PORT" --ws-port $((PORT + 1)) --no-tui --no-studio --no-deploy \
         --db ":memory:" --log-path "$SCRATCH/fork-logs" --genesis-hash "$FORK_GENESIS" \
@@ -142,10 +156,10 @@ start_fork() {
 }
 
 wait_for_fork() {
-    local attempt probe='{"jsonrpc":"2.0","id":1,"method":"getGenesisHash"}'
+    local attempt
     for attempt in $(seq 1 60); do
-        curl -s -m 2 -H 'Content-Type: application/json' -d "$probe" "$FORK" | grep -q result && return 0
         kill -0 "$FORK_PID" 2>/dev/null || die "surfpool exited, log in $SCRATCH/fork.out"
+        fork_answers && kill -0 "$FORK_PID" 2>/dev/null && return 0
         sleep 1
     done
     die "surfpool did not answer at $FORK after $attempt s, log in $SCRATCH/fork.out"
