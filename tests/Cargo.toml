@@ -9,6 +9,11 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+# Runs the release-build tests against the mainnet artifact, at the mainnet id
+# (`release_feeds_path`); scripts/test.sh uses it for release_build and release_artifacts only.
+mainnet = ["mintbeam_feeds/mainnet"]
+
 [dependencies]
 anchor-lang = { workspace = true }
 mintbeam_feeds = { path = "../programs/mintbeam_feeds", features = ["no-entrypoint", "mock-oracle"] }

@@ -15,10 +15,10 @@ use mintbeam_integration_tests::signed_updates::*;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
-/// A chain whose feeds program is the release binary.
+/// A chain whose feeds program is the release binary (the mainnet one with `mainnet`).
 fn release_env() -> TestEnv {
     let mut env = TestEnv::new();
-    env.add_program_file(mintbeam_feeds::ID, deployed_program_path("mintbeam_feeds"));
+    env.add_program_file(mintbeam_feeds::ID, release_feeds_path());
     env
 }
 

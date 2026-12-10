@@ -58,6 +58,21 @@ pub fn deployed_program_path(name: &str) -> PathBuf {
         .join(format!("{name}.so"))
 }
 
+/// The release `mintbeam_feeds` these tests load at `mintbeam_feeds::ID`: the devnet build
+/// in `target/deploy`, or with this crate's `mainnet` feature the mainnet build in
+/// `target/mainnet` (`build_mainnet_feeds`, scripts/toolchain.sh), whose id that feature
+/// selects. `scripts/test.sh` runs the release tests both ways.
+///
+/// Example: `env.add_program_file(mintbeam_feeds::ID, release_feeds_path())`.
+pub fn release_feeds_path() -> PathBuf {
+    let folder = if cfg!(feature = "mainnet") {
+        "target/mainnet"
+    } else {
+        "target/deploy"
+    };
+    workspace_root().join(folder).join("mintbeam_feeds.so")
+}
+
 /// `target/test-sbf/<name>.so`: test-only builds made by `scripts/test.sh` (the feeds
 /// program with the `mock-oracle` feature, and the mock oracle itself). Nothing here
 /// is ever deployed; `target/deploy` holds only the release builds of the two programs.

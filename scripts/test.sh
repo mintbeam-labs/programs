@@ -46,6 +46,9 @@ check_release_ids() {
     python3 scripts/program_ids.py check-elf target/deploy/mintbeam_feeds.so mintbeam_feeds devnet
     python3 scripts/program_ids.py check-elf target/deploy/mintbeam_predict.so mintbeam_predict devnet
     python3 scripts/program_ids.py check-elf "$MAINNET_BUILD_DIR/mintbeam_feeds.so" mintbeam_feeds mainnet
+    # Predict calls Feeds by CPI with Feeds' id compiled in: its release build must carry
+    # the devnet Feeds id and not the mainnet one (no feature unification reaches it).
+    python3 scripts/program_ids.py check-elf target/deploy/mintbeam_predict.so mintbeam_feeds devnet
 }
 
 run_tests() {
@@ -54,6 +57,8 @@ run_tests() {
     # Cargo unifies features across the workspace (the tests crate enables
     # `mock-oracle`), so the feeds unit tests run once more without it.
     cargo test -p mintbeam_feeds "$@"
+    # The release-build tests once more, against the mainnet artifact at the mainnet id.
+    cargo test -p mintbeam_integration_tests --features mainnet --test release_build --test release_artifacts "$@"
 }
 
 build_test_binaries
