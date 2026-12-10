@@ -148,7 +148,9 @@ scripts/deploy-devnet.sh             # deploy both programs, then check them on-
 ```
 
 It deploys exactly `mintbeam_feeds` and `mintbeam_predict`, paid by
-`.keys/devnet-deployer.json`, which is also their upgrade authority. The program ids come from
+`.keys/devnet-deployer.json`. Their upgrade authority is `.keys/devnet-upgrade-authority.json`
+when that file exists, else the deployer key: the deployer key also runs the keeper, so the
+authority is kept apart from it and off any server. The program ids come from
 `.keys/mintbeam_feeds-keypair.json` and `.keys/mintbeam_predict-keypair.json`, copies of the
 keypairs in `target/deploy/`, so a clean build cannot lose them. `.keys/` is git-ignored.
 
@@ -172,6 +174,9 @@ PYTH_API_KEY=<hermes key> target/release/mintbeam-keeper run --url <rpc> --keypa
   [--max-opens-per-day N] [--balance-floor-lamports N] [--run-secs N]
 ```
 
+`SOLANA_RPC_URL` in the environment stands in for a missing `--url`, so a keyed RPC URL can
+stay out of the arguments.
+
 `run` always finishes what exists: it posts each boundary's price, captures, resolves, closes
 and reclaims. Only opening (and seeding) new rounds is limited, and each pause or resume is
 one `open_gate` JSON line on stdout:
@@ -191,14 +196,15 @@ one `open_gate` JSON line on stdout:
   RPC's) instead of deriving it from the keypair.
 
 The container builds the release keeper for linux/amd64 and runs it as the non-root user
-65532. It holds no secret: mount the keypair (readable by uid 65532) and pass the keys in the
-environment:
+65532. It holds no secret: mount the keypair (readable by uid 65532) and pass the keys and
+the RPC URL in the environment:
 
 ```sh
 docker build -t mintbeam-keeper .
-docker run -d --restart unless-stopped -e PYTH_API_KEY -e MINTBEAM_DEMAND_TOKEN \
+docker run -d --restart unless-stopped -e SOLANA_RPC_URL -e PYTH_API_KEY \
+  -e MINTBEAM_DEMAND_TOKEN \
   -v /srv/keeper/keeper.json:/run/keeper/keeper.json:ro mintbeam-keeper \
-  run --url <rpc> --keypair /run/keeper/keeper.json \
+  run --keypair /run/keeper/keeper.json \
   --deployments /opt/mintbeam/deployments/devnet.json --demand-url <url>
 ```
 
