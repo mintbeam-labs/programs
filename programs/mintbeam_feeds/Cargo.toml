@@ -22,8 +22,8 @@ custom-panic = []
 # cannot accept mock prices; `scripts/test.sh` enables it for the test binary only.
 mock-oracle = ["dep:mock_oracle"]
 # MAINNET BUILD ONLY. Declares the mainnet program id instead of devnet's (src/lib.rs);
-# nothing else changes. Only `scripts/deploy-mainnet.sh` and the keeper's `mainnet`
-# feature turn it on, so the default build stays the devnet program, byte for byte.
+# nothing else changes. Only `build_mainnet_feeds` (scripts/toolchain.sh) and the keeper's
+# and tests' `mainnet` features turn it on: the default build stays devnet's, byte for byte.
 mainnet = []
 
 [dependencies]
