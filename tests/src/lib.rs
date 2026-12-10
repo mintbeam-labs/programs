@@ -13,6 +13,7 @@ pub mod fixtures;
 pub mod predict_client;
 pub mod pyth_posting;
 pub mod pyth_receiver;
+pub mod raydium_swap;
 pub mod scenario;
 pub mod signed_updates;
 pub mod wormhole_vaa;

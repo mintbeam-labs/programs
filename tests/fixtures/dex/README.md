@@ -78,6 +78,19 @@ Creator fees are zero in this snapshot; mutations test their inclusion.
 = **79,587,057,766**, exponent −12, or **$0.079587057766**.
 Confidence rounds up to **26,351,936**.
 
+## Raydium CPMM swap accounts
+
+Fetched read-only with `solana -C tests/fixtures/solana-cli.yml account <address>
+--output json` from public mainnet RPC on 2026-12-10, around slot **479884417**,
+for the swap in `tests/audit_dex_manipulation.rs`. They are later than the pool
+snapshot above; the swap reads only the config's fee rates and writes the
+observation's ring buffer, so the price arithmetic still comes from that snapshot.
+
+| Address | Role |
+|---|---|
+| `D4FPEruKEHrG5TenZ2mpDGEfu1iUvTiqBxvpU8HLBvC2` | The pool's `amm_config`: index 0, trade fee 2,500 ppm (0.25%), protocol 120,000 and fund 40,000 ppm of the trade fee |
+| `4UdSz2kMddtX4woMmdgkWg75fdBP8FgYwqfkh4ri7mnD` | The pool's `observation_key` (4,075 bytes) |
+
 ## Public Pyth shard-zero account
 
 `7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE.json` was fetched at
