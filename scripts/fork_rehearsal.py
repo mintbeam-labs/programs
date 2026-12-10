@@ -1,0 +1,182 @@
+"""Helpers of scripts/rehearse-mainnet.sh: a stand-in mainnet id in a copy of the source,
+an offline surfpool fork seeded with mainnet accounts read once, its clock, and the check
+that each major's simulated read matches its Pyth account.
+
+The fork runs offline (`surfpool start --offline`) and is seeded up front: a fork that
+fetches lazily from the public mainnet RPC (2026-12-10) answered each upload transaction
+after a remote round trip, fell behind the 60 s blockhash window, and rejected every write
+with "Blockhash not found" after the first 120 of 343. Offline, the same upload took 5 s.
+
+Usage: python3 scripts/fork_rehearsal.py stand-in-source <lib.rs> <stand-in id>
+       python3 scripts/fork_rehearsal.py seed <fork url> <mainnet url> <address>...
+       python3 scripts/fork_rehearsal.py sync-clock <fork url>
+       python3 scripts/fork_rehearsal.py compare-reads <register-mainnet-majors output.json>
+"""
+
+import base64
+import json
+import pathlib
+import sys
+import time
+import urllib.parse
+import urllib.request
+from typing import Callable
+
+import program_ids
+
+UPGRADEABLE_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111"
+# UpgradeableLoaderState::Program: u32 tag 2, then the programdata address.
+PROGRAM_TAG = (2).to_bytes(4, "little")
+USAGE = __doc__.split("Usage: ")[1].strip()
+
+# (url, method, params) -> the JSON-RPC result; tests pass a named fake.
+JsonRpc = Callable[[str, str, list], object]
+
+
+def shown_url(url: str) -> str:
+    """Scheme and host only (a keyed URL stays secret); example: shown_url("https://h/k?x")."""
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname}" + (f":{parts.port}" if parts.port else "")
+
+
+def http_json_rpc(url: str, method: str, params: list) -> object:
+    """One JSON-RPC call over HTTP; example: http_json_rpc(url, "getSlot", [])."""
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    request = urllib.request.Request(url, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=60) as response:
+        reply = json.load(response)
+    if "error" in reply:
+        raise RuntimeError(f"{method} at {shown_url(url)} answered {reply['error']}, expected a result")
+    return reply["result"]
+
+
+def base58(raw: bytes) -> str:
+    """Base58 text of `raw`; example: base58(bytes(32)) == "1" * 32."""
+    number = int.from_bytes(raw, "big")
+    text = ""
+    while number:
+        number, digit = divmod(number, 58)
+        text = program_ids.BASE58[digit] + text
+    return "1" * (len(raw) - len(raw.lstrip(b"\0"))) + text
+
+
+def stand_in_source(lib_rs: pathlib.Path, stand_in: str) -> str:
+    """Point the mainnet declare_id! of `lib_rs` at `stand_in`; returns the id replaced.
+
+    Example: stand_in_source(pathlib.Path("src/programs/mintbeam_feeds/src/lib.rs"), key).
+    """
+    program_ids.id_bytes(stand_in)
+    text = lib_rs.read_text()
+    current = program_ids.declared_ids(text)["mainnet"]
+    line = f'declare_id!("{current}");'
+    if text.count(line) != 1:
+        raise ValueError(f"{lib_rs} names {current} {text.count(line)} times, expected once")
+    lib_rs.write_text(text.replace(line, f'declare_id!("{stand_in}");'))
+    return current
+
+
+def fetch_accounts(rpc: JsonRpc, url: str, addresses: list[str]) -> dict[str, dict]:
+    """Accounts at `url` in one getMultipleAccounts; refuses a missing one.
+
+    Example: fetch_accounts(http_json_rpc, MAINNET, [pyth_receiver])[pyth_receiver]["owner"].
+    """
+    reply = rpc(url, "getMultipleAccounts", [addresses, {"encoding": "base64"}])
+    accounts = dict(zip(addresses, reply["value"]))
+    missing = [address for address, account in accounts.items() if account is None]
+    if missing:
+        raise ValueError(f"{missing} absent at {shown_url(url)}, expected existing mainnet accounts")
+    return accounts
+
+
+def programdata_of(account: dict) -> str | None:
+    """The programdata address of an upgradeable program account, else None.
+
+    Example: programdata_of(accounts[pyth_receiver]) names the account holding its code.
+    """
+    raw = base64.b64decode(account["data"][0])
+    if account["owner"] != UPGRADEABLE_LOADER or raw[:4] != PROGRAM_TAG:
+        return None
+    return base58(raw[4:36])
+
+
+def set_account(rpc: JsonRpc, fork: str, address: str, account: dict) -> dict:
+    """Copy `account` onto the fork at `address`; returns what was set, without the bytes.
+
+    Example: set_account(http_json_rpc, fork, address, accounts[address])["bytes"].
+    """
+    raw = base64.b64decode(account["data"][0])
+    update = {"lamports": account["lamports"], "owner": account["owner"],
+              "executable": account["executable"], "data": raw.hex()}
+    rpc(fork, "surfnet_setAccount", [address, update])
+    return {"address": address, "owner": account["owner"], "bytes": len(raw)}
+
+
+def seed(rpc: JsonRpc, fork: str, mainnet: str, addresses: list[str]) -> list[dict]:
+    """Copy `addresses` (and the programdata of any upgradeable program) from mainnet.
+
+    Example: seed(http_json_rpc, "http://127.0.0.1:28899", MAINNET, [pyth_receiver]).
+    """
+    accounts = fetch_accounts(rpc, mainnet, addresses)
+    followed = [data for data in map(programdata_of, accounts.values()) if data]
+    if followed:
+        accounts.update(fetch_accounts(rpc, mainnet, followed))
+    return [set_account(rpc, fork, address, account) for address, account in accounts.items()]
+
+
+def sync_clock(rpc: JsonRpc, fork: str, now_ms: int) -> object:
+    """Move the fork's Clock to `now_ms`: an offline fork drifts behind (66 s in 24 min),
+    and a Pyth price it has not reached yet is refused as from the future.
+
+    Example: sync_clock(http_json_rpc, "http://127.0.0.1:28899", int(time.time() * 1000)).
+    """
+    return rpc(fork, "surfnet_timeTravel", [{"absoluteTimestamp": now_ms}])
+
+
+def compare_reads(output: dict) -> list[str]:
+    """Each major's simulated read beside its Pyth account, as printed lines; refuses a
+    read whose price differs from the account's or that fails while the account is readable.
+
+    Example: compare_reads(json.loads(register_mainnet_majors_stdout)).
+    """
+    pyth = {state["symbol"]: state for state in output["plan"]["pyth"]}
+    return [compared(read, pyth[read["symbol"]]) for read in output["reads"]]
+
+
+def compared(read: dict, state: dict) -> str:
+    """One major's read checked against its Pyth account state, as a printed line.
+
+    Example: compared(output["reads"][1], output["plan"]["pyth"][1]).
+    """
+    symbol = read["symbol"]
+    if read["price"] is None:
+        if state.get("readable"):
+            raise ValueError(f"{symbol} read refused ({read['refusal']}), expected the readable Pyth price")
+        return f"{symbol}: refused as Pyth is ({state.get('refusal')}, age {state.get('age_secs')} s)"
+    expected = state["price"]["mantissa"]
+    if read["price"]["mantissa"] != expected:
+        raise ValueError(f"{symbol} read {read['price']['mantissa']}, expected Pyth's {expected}")
+    measured = f"age {state['age_secs']} s, conf {state['confidence_bps']} bps"
+    return f"{symbol}: {read['price']['decimal']} = Pyth account {state['price_account']} ({measured})"
+
+
+def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
+    """The command line; example: run(["sync-clock", "http://127.0.0.1:28899"])."""
+    command, *rest = arguments or [""]
+    if command == "stand-in-source" and len(rest) == 2:
+        return f"replaced {stand_in_source(pathlib.Path(rest[0]), rest[1])} with {rest[1]}"
+    if command == "seed" and len(rest) >= 3:
+        lines = seed(rpc, rest[0], rest[1], rest[2:])
+        return "\n".join(json.dumps(line) for line in lines)
+    if command == "sync-clock" and len(rest) == 1:
+        return json.dumps(sync_clock(rpc, rest[0], int(time.time() * 1000)))
+    if command == "compare-reads" and len(rest) == 1:
+        return "\n".join(compare_reads(json.loads(pathlib.Path(rest[0]).read_text())))
+    raise ValueError(f"arguments {arguments}, expected {USAGE}")
+
+
+if __name__ == "__main__":
+    try:
+        print(run(sys.argv[1:]))
+    except (ValueError, RuntimeError, OSError, KeyError) as error:
+        print(f"fork_rehearsal: {error}", file=sys.stderr)
+        sys.exit(1)
