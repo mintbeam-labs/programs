@@ -1,0 +1,50 @@
+{
+  "cluster": "mainnet-beta",
+  "derivations": {
+    "feed": "PDA of mintbeam_feeds, seeds [\"feed\", publisher, symbol as 16 bytes zero-padded]",
+    "price_account": "PDA of pyth_push_oracle, seeds [shard 0 as u16 little-endian, pyth_feed_id]"
+  },
+  "feeds": [
+    {
+      "address": "Gi6T26AxXTo1tfPz2TwAWc1NpLztsD3QTWp4JYKdJabt",
+      "limits": {
+        "max_boundary_lag_secs": 5,
+        "max_confidence_bps": 50,
+        "max_price_age_secs": 60
+      },
+      "price_account": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+      "pyth_feed_id": "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
+      "symbol": "BTC/USD"
+    },
+    {
+      "address": "HojU2UFv1caJCiQcNoDHUX6eWJou8hmtidhdrkmnAaww",
+      "limits": {
+        "max_boundary_lag_secs": 5,
+        "max_confidence_bps": 50,
+        "max_price_age_secs": 60
+      },
+      "price_account": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+      "pyth_feed_id": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+      "symbol": "SOL/USD"
+    },
+    {
+      "address": "CCv8GjHEgGHNy9NkZNmHhfByoHUobZBrM2ZYqTrpQvfY",
+      "limits": {
+        "max_boundary_lag_secs": 5,
+        "max_confidence_bps": 50,
+        "max_price_age_secs": 60
+      },
+      "price_account": "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC",
+      "pyth_feed_id": "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
+      "symbol": "ETH/USD"
+    }
+  ],
+  "genesis_hash": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "programs": {
+    "mintbeam_feeds": "MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE",
+    "pyth_push_oracle": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+    "pyth_solana_receiver": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ"
+  },
+  "publisher": "3JUPTgTadJ7E16gDF6c1VuSNCyqwAjKAFzThVp7tL8q9",
+  "upgrade_authority": "CJ841sEqsA3rKPauVL7YPJpnSpjaG2xfwsqBWkZKqEwz"
+}
