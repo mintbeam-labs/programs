@@ -192,8 +192,9 @@ check_authority() {
     echo "authority: $AUTHORITY_ADDRESS ($AUTHORITY), signs deploys and upgrades"
 }
 
+# The devnet `declare_id!`: mintbeam_feeds also declares its mainnet id (src/lib.rs).
 declared_id() {
-    sed -n 's/^declare_id!("\([1-9A-HJ-NP-Za-km-z]*\)");$/\1/p' "programs/$1/src/lib.rs"
+    python3 scripts/program_ids.py declared "$1" devnet
 }
 
 check_program_key() {
@@ -218,6 +219,8 @@ check_binary() {
     [ -f "$so" ] || die "'$so' missing after anchor build, expected the release binary"
     flags="$(od -An -t u4 -j 48 -N 4 "$so" | tr -d ' ')"
     [ "$flags" = "$expected" ] || die "'$so' has ELF e_flags '$flags', expected $expected (SBPF $SBPF_ARCH, scripts/toolchain.sh)"
+    # A mainnet build (`--features mainnet`) must never reach devnet.
+    python3 scripts/program_ids.py check-elf "$so" "$1" devnet >/dev/null || die "'$so' does not carry only its devnet id"
 }
 
 check_dependencies() {

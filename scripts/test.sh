@@ -7,13 +7,16 @@
 # is pinned in scripts/toolchain.sh; this script puts it first on PATH and fails with
 # install instructions when a pinned tool is missing. Nothing global is switched.
 #
-# Two kinds of binaries:
+# Three kinds of binaries:
 #   1. TEST builds in target/test-sbf/, made with `cargo build-sbf`: the test double
 #      `tests/mock_oracle`, and `mintbeam_feeds` with the test-only `mock-oracle`
 #      feature (the mock-price integration tests load both). Never deployed.
 #   2. RELEASE builds in target/deploy/, made with `anchor build`: exactly the two
 #      programs listed in Anchor.toml, what a deploy ships. The release feeds build
 #      cannot read mock prices; `tests/tests/release_build.rs` checks exactly that.
+#   3. The MAINNET build of `mintbeam_feeds` in target/mainnet/ (`build_mainnet_feeds`),
+#      the same program declaring its mainnet id. `scripts/program_ids.py` checks that
+#      each release binary carries its cluster's id and not the other one.
 #
 # Usage: ./scripts/test.sh            (all tests)
 #        ./scripts/test.sh -- --nocapture   (also print compute-unit metrics)
@@ -36,6 +39,13 @@ build_test_binaries() {
 build_release_programs() {
     # Anchor's platform-tools default differs from cargo-build-sbf's: pass the pin.
     "$ANCHOR" build --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION"
+    build_mainnet_feeds
+}
+
+check_release_ids() {
+    python3 scripts/program_ids.py check-elf target/deploy/mintbeam_feeds.so mintbeam_feeds devnet
+    python3 scripts/program_ids.py check-elf target/deploy/mintbeam_predict.so mintbeam_predict devnet
+    python3 scripts/program_ids.py check-elf "$MAINNET_BUILD_DIR/mintbeam_feeds.so" mintbeam_feeds mainnet
 }
 
 run_tests() {
@@ -48,4 +58,5 @@ run_tests() {
 
 build_test_binaries
 build_release_programs
+check_release_ids
 run_tests "$@"

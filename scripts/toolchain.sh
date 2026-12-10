@@ -68,6 +68,22 @@ check_tool_version() {
         toolchain_die "'$1' reports '$actual_version', expected '$2'"
 }
 
+# Where the mainnet build of mintbeam_feeds goes: never target/deploy/, so that it cannot
+# stand in for the devnet release (or the other way round).
+MAINNET_BUILD_DIR=target/mainnet
+
+# The mainnet build of mintbeam_feeds: the same program with `--features mainnet`, which
+# only changes its declared id (programs/mintbeam_feeds/src/lib.rs).
+# Example: `use_pinned_toolchain && build_mainnet_feeds && ls "$MAINNET_BUILD_DIR"`.
+build_mainnet_feeds() {
+    cargo build-sbf --arch "$SBPF_ARCH" --tools-version "$PLATFORM_TOOLS_VERSION" \
+        --manifest-path programs/mintbeam_feeds/Cargo.toml --features mainnet \
+        --sbf-out-dir "$MAINNET_BUILD_DIR" || return 1
+    # cargo-build-sbf leaves a fresh program keypair beside the binary when none is there.
+    # The mainnet id's keypair lives in .keys/; this random one would only mislead.
+    rm -f "$MAINNET_BUILD_DIR/mintbeam_feeds-keypair.json"
+}
+
 # Example: `. scripts/toolchain.sh && use_pinned_toolchain && "$ANCHOR" build --arch "$SBPF_ARCH"`
 use_pinned_toolchain() {
     SOLANA_BIN="$SOLANA_RELEASES/$SOLANA_VERSION/solana-release/bin"

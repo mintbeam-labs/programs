@@ -26,7 +26,7 @@ use anchor_lang::prelude::*;
 pub use constants::*;
 pub use instructions::*;
 pub use state::*;
-
+#[cfg(not(feature = "mainnet"))] // devnet; the mainnet id is at the end of this file
 declare_id!("4NhZzw5WCuyMVzAijr2o8B3j4zPMQeKG6Ywx8C2vHYjS");
 
 #[program]
@@ -78,3 +78,13 @@ pub mod mintbeam_feeds {
         instructions::handle_close_observation(ctx)
     }
 }
+
+// The program id per cluster. Every build answers to the devnet id above (tests, devnet,
+// `mintbeam_predict`'s CPI) except one made with `--features mainnet`, which only
+// `scripts/deploy-mainnet.sh` and the keeper's `mainnet` feature make. Both deploy scripts
+// read the id back from the binary they send. This line is the only place that names the
+// mainnet id; until its keypair exists it holds a placeholder the deploy script refuses.
+// It sits after the program module, and the devnet line above took a blank line's place,
+// so the default builds keep their bytes: `mintbeam_predict` embeds this file's line numbers.
+#[cfg(feature = "mainnet")]
+declare_id!("MintFeedsMainnetP1aceho1der1111111111111111");

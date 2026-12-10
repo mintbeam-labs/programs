@@ -21,6 +21,10 @@ custom-panic = []
 # TEST ONLY. Compiles in the mock oracle decoder. Off by default so a release build
 # cannot accept mock prices; `scripts/test.sh` enables it for the test binary only.
 mock-oracle = ["dep:mock_oracle"]
+# MAINNET BUILD ONLY. Declares the mainnet program id instead of devnet's (src/lib.rs);
+# nothing else changes. Only `scripts/deploy-mainnet.sh` and the keeper's `mainnet`
+# feature turn it on, so the default build stays the devnet program, byte for byte.
+mainnet = []
 
 [dependencies]
 anchor-lang = { workspace = true }
