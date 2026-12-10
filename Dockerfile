@@ -5,14 +5,15 @@
 # fixed on purpose: an image built on an arm64 laptop must still run on the server.
 #
 # No secret is in the image. At run time the keypair file is mounted read-only,
-# PYTH_API_KEY and MINTBEAM_DEMAND_TOKEN come from the environment, and the RPC URL and
-# the deployments file are options. `deployments/` (public addresses) is copied in for
-# convenience; mount a newer file and pass its path to override it.
+# PYTH_API_KEY and MINTBEAM_DEMAND_TOKEN come from the environment, the RPC URL is
+# `--url` or SOLANA_RPC_URL (a keyed URL belongs in the environment, not the arguments),
+# and the deployments file is an option. `deployments/` (public addresses) is copied in
+# for convenience; mount a newer file and pass its path to override it.
 #
 #   docker build -t mintbeam-keeper .
-#   docker run --rm -e PYTH_API_KEY -e MINTBEAM_DEMAND_TOKEN \
+#   docker run --rm -e SOLANA_RPC_URL -e PYTH_API_KEY -e MINTBEAM_DEMAND_TOKEN \
 #     -v /srv/keeper/keeper.json:/run/keeper/keeper.json:ro mintbeam-keeper \
-#     run --url https://api.devnet.solana.com --keypair /run/keeper/keeper.json \
+#     run --keypair /run/keeper/keeper.json \
 #     --deployments /opt/mintbeam/deployments/devnet.json --demand-url https://<site>/<path>
 #
 # Base images are pinned by tag and digest. The Rust version must match

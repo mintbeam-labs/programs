@@ -1,5 +1,6 @@
 //! Command line of `mintbeam-keeper`. Cluster and key are always explicit: there is
-//! no default URL and no default keypair path.
+//! no default URL and no default keypair path. The URL may come from `SOLANA_RPC_URL`
+//! instead of `--url`, so that a keyed RPC URL stays out of a container's arguments.
 
 use std::path::PathBuf;
 
@@ -43,6 +44,9 @@ pub const USAGE: &str = "usage: mintbeam-keeper <setup|run> --url <rpc> --keypai
 [--windows-ahead N] [--seed <base units>] [--run-secs N] [--max-opens-per-day N] \
 [--balance-floor-lamports N] [--demand-url <url>]";
 
+/// Read for the RPC URL when `--url` is absent.
+pub const RPC_URL_VAR: &str = "SOLANA_RPC_URL";
+
 const DEFAULT_WINDOWS_AHEAD: u32 = 2;
 /// With demand, one window ahead: demand that appears inside a window can only open the
 /// next one anyway (a round opens before its start), and nothing is opened further ahead
@@ -53,24 +57,39 @@ const DEFAULT_SEED_AMOUNT: u64 = 100_000_000;
 
 /// Example: `parse_args(&["run", "--url", url, "--keypair", path])?.command == Command::Run`.
 pub fn parse_args(args: &[String]) -> Result<KeeperArgs, String> {
+    parse_args_with_env_url(args, None)
+}
+
+/// `parse_args`, with `env_url` (the value of `SOLANA_RPC_URL`) used when `--url` is absent.
+/// An empty value counts as unset; `--url` wins when both are given.
+///
+/// Example: `parse_args_with_env_url(&args, std::env::var(RPC_URL_VAR).ok())?.url`.
+pub fn parse_args_with_env_url(
+    args: &[String],
+    env_url: Option<String>,
+) -> Result<KeeperArgs, String> {
     let (command, rest) = args
         .split_first()
         .ok_or_else(|| format!("no command given; {USAGE}"))?;
-    let command = match command.as_str() {
-        "setup" => Command::Setup,
-        "run" => Command::Run,
-        other => {
-            return Err(format!(
-                "unknown command '{other}', expected setup or run; {USAGE}"
-            ))
-        }
-    };
+    let command = parse_command(command)?;
     let mut parsed = Partial::default();
     let mut index = 0;
     while index < rest.len() {
         index += parsed.take(&rest[index], rest.get(index + 1))?;
     }
+    parsed.url = parsed.url.or(env_url.filter(|url| !url.is_empty()));
     parsed.finish(command)
+}
+
+/// Example: `parse_command("run")? == Command::Run`.
+fn parse_command(word: &str) -> Result<Command, String> {
+    match word {
+        "setup" => Ok(Command::Setup),
+        "run" => Ok(Command::Run),
+        other => Err(format!(
+            "unknown command '{other}', expected setup or run; {USAGE}"
+        )),
+    }
 }
 
 #[derive(Default)]
@@ -113,9 +132,9 @@ impl Partial {
     }
 
     fn finish(self, command: Command) -> Result<KeeperArgs, String> {
-        let url = self
-            .url
-            .ok_or_else(|| format!("--url is required; {USAGE}"))?;
+        let url = self.url.ok_or_else(|| {
+            format!("--url is required (or {RPC_URL_VAR} in the environment); {USAGE}")
+        })?;
         let keypair = self
             .keypair
             .ok_or_else(|| format!("--keypair is required; {USAGE}"))?;
@@ -209,6 +228,27 @@ mod tests {
         assert!(parse_args(&args("setup --url u"))
             .unwrap_err()
             .contains("--keypair is required"));
+    }
+
+    #[test]
+    fn the_environment_url_stands_in_for_a_missing_flag_only() {
+        let env_url = || Some("https://rpc.example/keyed".to_string());
+        let from_env = parse_args_with_env_url(&args("run --keypair k.json"), env_url()).unwrap();
+        assert_eq!(from_env.url, "https://rpc.example/keyed");
+        let flag_wins =
+            parse_args_with_env_url(&args("run --url u --keypair k.json"), env_url()).unwrap();
+        assert_eq!(flag_wins.url, "u");
+        let empty = parse_args_with_env_url(&args("run --keypair k.json"), Some(String::new()));
+        assert!(empty.unwrap_err().contains("SOLANA_RPC_URL"));
+    }
+
+    #[test]
+    fn parse_command_knows_setup_and_run_only() {
+        assert_eq!(parse_command("setup").unwrap(), Command::Setup);
+        assert_eq!(parse_command("run").unwrap(), Command::Run);
+        assert!(parse_command("deploy")
+            .unwrap_err()
+            .contains("unknown command 'deploy'"));
     }
 
     #[test]

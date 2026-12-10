@@ -10,7 +10,7 @@ use mintbeam_keeper::chain::clock::SysvarClock;
 use mintbeam_keeper::chain::http_rpc::{endpoint_label, HttpSolanaRpc};
 use mintbeam_keeper::chain::sender::TransactionSender;
 use mintbeam_keeper::chain::{ChainClock, SolanaRpc, ThreadWaiter};
-use mintbeam_keeper::cli_args::{parse_args, Command, KeeperArgs};
+use mintbeam_keeper::cli_args::{parse_args_with_env_url, Command, KeeperArgs, RPC_URL_VAR};
 use mintbeam_keeper::cluster_guard::{check_cluster, ClusterKind};
 use mintbeam_keeper::config::SeriesSpec;
 use mintbeam_keeper::demand_client::{DemandToken, HttpDemandClient, DEMAND_TOKEN_VAR};
@@ -55,7 +55,7 @@ fn keeper_main(raw: &[String]) -> Result<(), String> {
     if run_dex_cli(raw)? || run_pool_cli(raw)? {
         return Ok(());
     }
-    let args = parse_args(raw)?;
+    let args = parse_args_with_env_url(raw, std::env::var(RPC_URL_VAR).ok())?;
     let keeper = load_keypair(&args.keypair)?;
     let rpc = HttpSolanaRpc::new(&args.url);
     let genesis = rpc.genesis_hash().map_err(|e| e.to_string())?;
