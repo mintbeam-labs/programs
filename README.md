@@ -21,6 +21,34 @@ Solana programs for Mintbeam's 5-minute Up/Down rounds:
 The pm-AMM (`GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y`) is third-party software. It does
 the trading, liquidity and redemption. Mintbeam integrates with it; Mintbeam did not build it.
 
+## What a feed read promises
+
+Know these limits before a program or a client relies on a feed. The numbers behind the
+first one are in [DEX spot feeds](docs/dex-feeds.md#manipulation-what-a-dex-price-is-worth).
+
+1. **A DEX feed price can be moved inside one transaction.** It is the pool's spot price at
+   the instant of the read. Swapping in, reading and swapping back costs only the pool fees,
+   and the capital can be flash-borrowed: on a real Raydium pool with 18,570 WSOL, a local
+   test doubled the price for 28.39 SOL. The liquidity floor does not stop an upward move,
+   and `conf` covers only the Pyth leg. Never move value on a DEX feed price.
+2. **A feed is its address, not its symbol.** Anyone can register `SOL/USD` under their own
+   key, with any Pyth feed id and the loosest limits the program allows (3,600 s, 100 %
+   confidence).
+3. **A Pyth read is not the latest price.** `read_price` accepts any fully verified update
+   for the feed that is no older than the feed's `max_price_age_secs` (60 s for Mintbeam's
+   feeds), and the caller chooses which one to pass.
+4. **The program can change.** One key can upgrade it, with no timelock and no pause.
+
+A program that moves value on a feed price should:
+
+- pin the feed's address (`#[account(address = ...)]`), or at least check `feed.authority`;
+- require `feed.source.kind == PriceSourceKind::PythPull`;
+- check `publish_time` against its own bound when it needs a recent price.
+
+Mintbeam's own feeds are listed in the deployment file (`deployments/devnet.json`). There,
+`address` is what to pin, the limits are each entry's own, and every entry of `dex_feeds` is
+a DEX feed under limit 1.
+
 ## Run every test (one command)
 
 ```sh

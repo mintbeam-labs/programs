@@ -5,6 +5,54 @@ paired asset, returning `ObservedPrice` through the existing `read_price`
 instruction. Pool state and every dependency travel with the transaction;
 the program performs no RPC requests.
 
+## Manipulation: what a DEX price is worth
+
+A DEX feed price is the pool's spot price at the instant of the read. Anyone
+can swap into the pool, read and swap back in one transaction or one bundle.
+The round trip costs the pool fees, and the capital can be flash-borrowed.
+
+**Measured** in a local LiteSVM test (`tests/tests/audit_dex_manipulation.rs`)
+with the release feeds binary, the deployed Raydium CPMM binary, the
+USELESS/WSOL pool snapshot (`Q2sPHPdUWFMg7M7wwrQKLrn619cAucfRsmhVJffodSp`,
+18,570 net WSOL), a 1,000 WSOL floor and a real signed SOL/USD update. One
+transaction swapped 7,800 SOL in, read, swapped every token back and read again:
+
+| Read | USD price |
+|---|---|
+| Before the transaction | 0.0796 |
+| Inside it, after the swap in | 0.1603 (×2.01) |
+| Inside it, after the swap back | 0.0797 |
+
+The trader lost 28.39 SOL, 0.36 % of what it moved, all of it pool fees
+(about $1,760 at the fixture's SOL price of $61.99).
+
+**Modelled, not run:** the CPMM constant product on the same snapshot and fees
+(0.25 % trade fee). The model reproduces the measured run to the lamport.
+
+| Price move | SOL moved | Round-trip cost |
+|---|---|---|
+| +1 % | 92.9 | 0.46 SOL |
+| +5 % | 459.7 | 2.25 SOL |
+| +10 % | 908.6 | 4.34 SOL |
+| +50 % | 4,183.9 | 17.37 SOL |
+| ×2 | 7,711.2 | 28.15 SOL |
+| ×5 | 23,011.1 | 56.54 SOL |
+
+Smaller pools move for less. Neither PumpSwap pools nor pump.fun curves were
+run, but they have similar fees and usually far smaller reserves. On a pool
+where one party holds all the liquidity, that party sets the price.
+
+What does not protect a reader:
+
+* The liquidity floor. Buying the token raises the paired reserve, so an upward
+  move never trips it. A downward move trips it only after the price has fallen
+  by (paired reserve ÷ floor)², about 345× for the pool above.
+* `conf`. It carries only the Pyth leg's uncertainty.
+* `publish_time`. It is the Pyth leg's, so a DEX price looks as fresh as Pyth.
+
+Never lend, liquidate, settle or value collateral on a DEX feed price. The
+rules for every reader are in the README, under "What a feed read promises".
+
 ## Supported pools and quote assets
 
 | Layout | Price reserves | Liquidity floor |
