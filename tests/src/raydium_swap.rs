@@ -135,4 +135,26 @@ mod tests {
         let config = env.svm.get_account(&CPMM_CONFIG).expect("config");
         assert_eq!((config.owner, config.data.len()), (CPMM_ID, 236));
     }
+
+    #[test]
+    fn vault_authority_is_the_owner_of_both_snapshot_vaults() {
+        for vault in [CPMM_VAULT_0, CPMM_VAULT_1] {
+            let data: Vec<u8> = dex_account(vault).data;
+            assert_eq!(&data[32..64], vault_authority().as_ref(), "vault {vault}");
+        }
+    }
+
+    #[test]
+    fn funding_wraps_sol_into_the_trader_wsol_account() {
+        let trader = Pubkey::new_unique();
+        let [open_wsol, transfer, sync, open_token] = fund_trader_ixs(&trader, 5);
+        let wsol: Pubkey = token_account_address(&trader, &WRAPPED_SOL);
+        assert_eq!(
+            (transfer.accounts[1].pubkey, sync.accounts[0].pubkey),
+            (wsol, wsol)
+        );
+        assert_eq!(open_wsol.accounts[1].pubkey, wsol);
+        let token: Pubkey = token_account_address(&trader, &CPMM_MINT);
+        assert_eq!(open_token.accounts[1].pubkey, token);
+    }
 }
