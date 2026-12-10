@@ -123,6 +123,17 @@ class ElfCheckTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no copy of"):
                 program_ids.check_program_elf(path, "mintbeam_feeds", "mainnet")
 
+    def test_the_mock_oracle_id_is_read_from_its_source(self) -> None:
+        self.assertEqual(program_ids.mock_oracle_id(), "DYGJP3EVWVxWyDAmvGQ3fmHgTBaAuCzqYPtDZJJzX6jG")
+
+    def test_a_binary_carrying_the_mock_oracle_is_refused(self) -> None:
+        mock = program_ids.mock_oracle_id()
+        elf = FakeSbfBinary().with_data_copy(DEVNET).with_immediates(DEVNET).with_data_copy(mock).build()
+        with tempfile.NamedTemporaryFile(suffix=".so") as binary:
+            pathlib.Path(binary.name).write_bytes(elf)
+            with self.assertRaisesRegex(ValueError, f"carries {mock} \\(1 data copies"):
+                program_ids.check_program_elf(pathlib.Path(binary.name), "mintbeam_feeds", "devnet")
+
     def test_the_command_line_names_its_shape(self) -> None:
         self.assertEqual(program_ids.run(["declared", "mintbeam_feeds", "devnet"]), DEVNET)
         with self.assertRaisesRegex(ValueError, "'testnet'.*expected declared <program>"):

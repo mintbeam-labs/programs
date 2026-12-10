@@ -8,7 +8,9 @@ whether the binary they are about to send carries it and no other declared id.
 An SBPF binary holds its id twice over: one 32-byte copy in its data, and the id's 4-byte
 words as instruction immediates (the compiler inlines the entrypoint's id comparison). Two
 mainnet builds that differ only in their id differ exactly in those bytes (checked
-2026-12-10), so both forms are searched for the ids that must be absent.
+2026-12-10), so both forms are searched for the ids that must be absent. The test-only mock
+oracle's id is one of them: a build with `mock-oracle` compares price owners against it, so
+its absence shows the binary was built without the feature (audit F-11).
 
 Usage: python3 scripts/program_ids.py declared <program> <devnet|mainnet>
        python3 scripts/program_ids.py check-elf <elf> <program> <devnet|mainnet>
@@ -26,6 +28,7 @@ CFG_CLUSTER = {
     '#[cfg(feature = "mainnet")]': "mainnet",
     '#[cfg(not(feature = "mainnet"))]': "devnet",
 }
+MOCK_ORACLE_SOURCE = "tests/mock_oracle/src/lib.rs"
 USAGE = "declared <program> <devnet|mainnet> | check-elf <elf> <program> <devnet|mainnet>"
 
 
@@ -105,11 +108,23 @@ def check_elf(elf: bytes, expected: str, absent: list[str]) -> str:
     return f"declares {expected} (data copies {copies}, words in code {words}), none of {absent}"
 
 
+def mock_oracle_id(root: pathlib.Path = ROOT) -> str:
+    """The id of the test-only mock oracle, which no release binary may carry.
+
+    Example: mock_oracle_id() == "DYGJP3EVWVxWyDAmvGQ3fmHgTBaAuCzqYPtDZJJzX6jG".
+    """
+    ids = set(declared_ids((root / MOCK_ORACLE_SOURCE).read_text()).values())
+    if len(ids) != 1:
+        raise ValueError(f"{MOCK_ORACLE_SOURCE} declares {sorted(ids)}, expected one id")
+    return ids.pop()
+
+
 def check_program_elf(path: pathlib.Path, program: str, cluster: str) -> str:
-    """check_elf against lib.rs; example: check_program_elf(so, "mintbeam_feeds", "mainnet")."""
+    """check_elf against lib.rs and the mock oracle; example: check_program_elf(so, "mintbeam_feeds", "mainnet")."""
     expected = declared(program, cluster)
     others = [address for address in program_ids(program).values() if address != expected]
-    return check_elf(path.read_bytes(), expected, others)
+    summary = check_elf(path.read_bytes(), expected, others + [mock_oracle_id()])
+    return f"{summary}, the last being the test-only mock oracle"
 
 
 def run(arguments: list[str]) -> str:
