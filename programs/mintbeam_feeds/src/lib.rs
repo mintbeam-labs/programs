@@ -83,8 +83,8 @@ pub mod mintbeam_feeds {
 // `mintbeam_predict`'s CPI) except one made with `--features mainnet`, which only
 // `scripts/deploy-mainnet.sh` and the keeper's `mainnet` feature make. Both deploy scripts
 // read the id back from the binary they send. This line is the only place that names the
-// mainnet id; until its keypair exists it holds a placeholder the deploy script refuses.
-// It sits after the program module, and the devnet line above took a blank line's place,
-// so the default builds keep their bytes: `mintbeam_predict` embeds this file's line numbers.
+// mainnet id. It sits after the program module, and the devnet line above took a blank
+// line's place, so the default builds keep their bytes: `mintbeam_predict` embeds this
+// file's line numbers.
 #[cfg(feature = "mainnet")]
-declare_id!("MintFeedsMainnetP1aceho1der1111111111111111");
+declare_id!("MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE");
