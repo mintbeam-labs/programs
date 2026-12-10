@@ -59,6 +59,8 @@ run_tests() {
     cargo test -p mintbeam_feeds "$@"
     # The release-build tests once more, against the mainnet artifact at the mainnet id.
     cargo test -p mintbeam_integration_tests --features mainnet --test release_build --test release_artifacts "$@"
+    # The keeper's mainnet build (register-mainnet-majors) answers to the mainnet id.
+    cargo test -p mintbeam_keeper --features mainnet "$@"
 }
 
 build_test_binaries

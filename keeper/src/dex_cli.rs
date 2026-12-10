@@ -53,7 +53,8 @@ pub fn run_register_dex(
     Ok(output)
 }
 
-/// Simulated read of one entry; the file's keeper is the (never charged) fee payer.
+/// Simulated read of one entry; the file's keeper (devnet) or publisher (mainnet) is the
+/// fee payer, never charged.
 ///
 /// Example: `read_dex(&file, &args, &rpc)?["usd_price"]`.
 pub fn read_dex(
@@ -64,8 +65,15 @@ pub fn read_dex(
     let genesis = rpc.genesis_hash().map_err(|e| e.to_string())?;
     check_deployment_genesis(deployment, &genesis, &args.deployments)?;
     let entry = find_dex_feed(deployment, &args.feed)?;
-    let fee_payer: Pubkey = parse_key(deployment["keeper"].as_str().unwrap_or_default())?;
-    read_dex_feed(rpc, &entry, &fee_payer)
+    read_dex_feed(rpc, &entry, &file_fee_payer(deployment)?)
+}
+
+/// `keeper` in a devnet file, `publisher` in `deployments/mainnet.json`.
+fn file_fee_payer(deployment: &Value) -> Result<Pubkey, String> {
+    let named = deployment
+        .get("keeper")
+        .or_else(|| deployment.get("publisher"));
+    parse_key(named.and_then(Value::as_str).unwrap_or_default())
 }
 
 /// [`read_dex`] on the file named by `args`. Example: `run_read_dex(&args, &rpc)?`.

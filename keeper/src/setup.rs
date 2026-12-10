@@ -68,7 +68,7 @@ pub fn setup_targets(keeper: &Pubkey, mint: &Pubkey, specs: &[SeriesSpec]) -> Se
         .iter()
         .map(|asset| FeedTarget {
             asset: *asset,
-            address: feed_of(keeper, asset),
+            address: major_feed_address(keeper, asset),
         })
         .collect();
     let series = specs
@@ -85,7 +85,10 @@ pub fn setup_targets(keeper: &Pubkey, mint: &Pubkey, specs: &[SeriesSpec]) -> Se
     }
 }
 
-fn feed_of(keeper: &Pubkey, asset: &Asset) -> Pubkey {
+/// The feed of `asset` under `keeper` (or a mainnet publisher): PDA `["feed", keeper, symbol]`.
+///
+/// Example: `major_feed_address(&publisher, &ASSETS[0])`.
+pub fn major_feed_address(keeper: &Pubkey, asset: &Asset) -> Pubkey {
     feed_address(
         keeper,
         &symbol_bytes(asset.symbol).expect("asset symbols fit"),
@@ -93,7 +96,7 @@ fn feed_of(keeper: &Pubkey, asset: &Asset) -> Pubkey {
 }
 
 fn series_target(keeper: &Pubkey, mint: &Pubkey, spec: &SeriesSpec) -> SeriesTarget {
-    let feed = feed_of(keeper, &spec.asset);
+    let feed = major_feed_address(keeper, &spec.asset);
     let address = series_address(keeper, &feed, spec.window_secs);
     let market_authority = market_authority_address(&address);
     SeriesTarget {
@@ -171,7 +174,7 @@ pub fn setup_instructions(
             mint.into_iter().flatten().chain(accounts).collect()
         }
         SetupStep::RegisterFeed { index } => {
-            vec![register_instruction(keeper, &targets.feeds[index].asset)]
+            vec![register_major_ix(keeper, &targets.feeds[index].asset)]
         }
         SetupStep::CreateSeries {
             index,
@@ -180,7 +183,11 @@ pub fn setup_instructions(
     }
 }
 
-fn register_instruction(keeper: &Pubkey, asset: &Asset) -> Instruction {
+/// `register_feed` of `asset` on its Pyth pull feed id with [`FEED_LIMITS`], signed and paid
+/// by `keeper` (setup on devnet, `register-mainnet-majors` on mainnet).
+///
+/// Example: `register_major_ix(&publisher, &ASSETS[0])`.
+pub fn register_major_ix(keeper: &Pubkey, asset: &Asset) -> Instruction {
     let feed_id = FeedId::from_hex(asset.pyth_feed_id)
         .expect("configured feed ids are hex")
         .0;

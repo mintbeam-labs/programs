@@ -61,7 +61,10 @@ pub fn simulate_read(
 }
 
 /// The program log lines that explain a refusal (they name the expected shape).
-fn telling_logs(logs: &[String]) -> Vec<&String> {
+/// The log lines that explain a refusal (the program logs the offending value first).
+///
+/// Example: `telling_logs(&simulation.logs)`.
+pub fn telling_logs(logs: &[String]) -> Vec<&String> {
     let telling = |line: &&String| line.contains("expected") || line.contains("Error");
     logs.iter().filter(telling).collect()
 }

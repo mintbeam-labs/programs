@@ -1,4 +1,4 @@
-//! `mintbeam-keeper setup|run`: wiring only. Every decision lives in the library and is
+//! `mintbeam-keeper setup|run|register-mainnet-majors|...`: wiring only. Every decision lives in the library and is
 //! unit tested there. JSON action lines go to stdout; plain progress text to stderr.
 
 use std::path::{Path, PathBuf};
@@ -26,6 +26,8 @@ use mintbeam_keeper::hermes_client::{ApiKey, HttpHermesClient, HERMES_PUBLIC_BAS
 use mintbeam_keeper::hermes_throttle::PostThrottle;
 use mintbeam_keeper::keeper_session::{plan_limits, series_context, series_context_at};
 use mintbeam_keeper::keypair_file::load_keypair;
+use mintbeam_keeper::mainnet_majors_args::parse_majors_args;
+use mintbeam_keeper::mainnet_majors_cli::run_mainnet_majors;
 use mintbeam_keeper::open_control::OpenControl;
 use mintbeam_keeper::open_gate::SpendingBounds;
 use mintbeam_keeper::open_ledger::{opened_round_starts, OpenLedger};
@@ -52,7 +54,7 @@ fn main() -> ExitCode {
 }
 
 fn keeper_main(raw: &[String]) -> Result<(), String> {
-    if run_dex_cli(raw)? || run_pool_cli(raw)? {
+    if run_majors_cli(raw)? || run_dex_cli(raw)? || run_pool_cli(raw)? {
         return Ok(());
     }
     let args = parse_args_with_env_url(raw, std::env::var(RPC_URL_VAR).ok())?;
@@ -70,6 +72,23 @@ fn keeper_main(raw: &[String]) -> Result<(), String> {
         Command::Setup => setup(&args, &rpc, &keeper, &log, cluster, &genesis),
         Command::Run => run(&args, &rpc, &keeper, &log, &genesis),
     }
+}
+
+/// `register-mainnet-majors`, the keeper's one path to mainnet (its `mainnet` build only).
+/// One JSON object on stdout; plain progress on stderr.
+fn run_majors_cli(raw: &[String]) -> Result<bool, String> {
+    let Some(args) = parse_majors_args(raw, std::env::var(RPC_URL_VAR).ok())? else {
+        return Ok(false);
+    };
+    let publisher = load_keypair(&args.keypair)?;
+    let rpc = HttpSolanaRpc::new(&args.url);
+    eprintln!("cluster:  {}", endpoint_label(&args.url));
+    let output = run_mainnet_majors(&args, &rpc, &ThreadWaiter, &publisher)?;
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&output).expect("JSON output")
+    );
+    Ok(true)
 }
 
 /// `register-dex` signs and sends; `read-dex` only simulates. One JSON object on stdout.

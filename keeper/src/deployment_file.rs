@@ -47,7 +47,10 @@ fn programs_json() -> Value {
     })
 }
 
-fn feed_json(feed: &FeedTarget) -> Value {
+/// One registered Pyth feed as clients read it: symbol, address, Pyth id and limits.
+///
+/// Example: `feed_json(&FeedTarget { asset: ASSETS[0], address })["symbol"] == "BTC/USD"`.
+pub fn feed_json(feed: &FeedTarget) -> Value {
     json!({
         "symbol": feed.asset.symbol,
         "address": feed.address.to_string(),

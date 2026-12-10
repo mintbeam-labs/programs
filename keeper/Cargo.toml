@@ -41,3 +41,9 @@ bincode = "1.3"
 base64 = "0.23.1"
 # Derives the keeper's per-boundary posting keys from its own key.
 sha2 = "0.11.3"
+
+[features]
+# MAINNET BUILD ONLY. Answers to the mainnet Feeds id (programs/mintbeam_feeds, feature
+# `mainnet`) and enables `register-mainnet-majors`; every other writing command then runs
+# only with --rehearsal. The default build stays the devnet keeper.
+mainnet = ["mintbeam_feeds/mainnet"]

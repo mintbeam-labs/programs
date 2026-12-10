@@ -1,5 +1,7 @@
 //! Which cluster the keeper may write to: devnet, or a local fork when rehearsing.
-//! Never mainnet. Mirrors `scripts/deploy-devnet.sh`.
+//! Never mainnet. Mirrors `scripts/deploy-devnet.sh`. The keeper's `mainnet` build answers
+//! to the mainnet Feeds id, so it writes only to a rehearsal through this guard; its one
+//! path to mainnet is `register-mainnet-majors`, behind `crate::mainnet_guard`.
 
 /// Genesis hashes read from the clusters with `solana genesis-hash` (2026-12-07).
 pub const DEVNET_GENESIS: &str = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG";
@@ -24,11 +26,31 @@ pub fn is_local_url(url: &str) -> bool {
 ///
 /// Example: `check_cluster("https://api.devnet.solana.com", DEVNET_GENESIS, false) == Ok(ClusterKind::Devnet)`.
 pub fn check_cluster(raw_url: &str, genesis: &str, rehearsal: bool) -> Result<ClusterKind, String> {
+    check_cluster_for_build(raw_url, genesis, rehearsal, cfg!(feature = "mainnet"))
+}
+
+/// [`check_cluster`] for a keeper built with (`mainnet_build`) or without its `mainnet`
+/// feature; the mainnet build accepts only a rehearsal.
+///
+/// Example: `check_cluster_for_build(url, DEVNET_GENESIS, false, true).is_err()`.
+pub fn check_cluster_for_build(
+    raw_url: &str,
+    genesis: &str,
+    rehearsal: bool,
+    mainnet_build: bool,
+) -> Result<ClusterKind, String> {
     // Messages name only scheme and host: a private RPC URL may carry an API key.
     let url = crate::chain::http_rpc::endpoint_label(raw_url);
     if genesis == MAINNET_GENESIS {
         return Err(format!(
             "'{url}' reports mainnet's genesis hash {genesis}; the keeper never writes to mainnet"
+        ));
+    }
+    if mainnet_build && !rehearsal {
+        return Err(format!(
+            "this keeper is the mainnet build (Feeds {}): outside --rehearsal it writes only \
+             through register-mainnet-majors; use the default build for '{url}'",
+            mintbeam_feeds::ID
         ));
     }
     if rehearsal {
@@ -74,13 +96,24 @@ mod tests {
     #[test]
     fn devnet_is_accepted_by_its_genesis_hash() {
         assert_eq!(
-            check_cluster(DEVNET, DEVNET_GENESIS, false),
+            check_cluster_for_build(DEVNET, DEVNET_GENESIS, false, false),
             Ok(ClusterKind::Devnet)
         );
         let testnet = "4uhcVJyU9pJkvQyS88uRDiswHXSCkY3zQawwpjk2NsNY";
-        assert!(check_cluster(DEVNET, testnet, false)
+        assert!(check_cluster_for_build(DEVNET, testnet, false, false)
             .unwrap_err()
             .contains(testnet));
+    }
+
+    #[test]
+    fn the_mainnet_build_writes_through_this_guard_only_to_a_rehearsal() {
+        let refused = check_cluster_for_build(DEVNET, DEVNET_GENESIS, false, true).unwrap_err();
+        assert!(refused.contains("register-mainnet-majors"), "{refused}");
+        assert_eq!(
+            check_cluster_for_build(LOCAL, DEVNET_GENESIS, true, true),
+            Ok(ClusterKind::Rehearsal)
+        );
+        assert!(check_cluster_for_build(LOCAL, MAINNET_GENESIS, true, true).is_err());
     }
 
     #[test]

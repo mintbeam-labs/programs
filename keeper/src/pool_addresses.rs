@@ -57,9 +57,15 @@ pub fn derived_candidates(token: &Pubkey, paired: &Pubkey) -> Vec<(PoolLayout, P
 pub fn push_price_address(paired: &Pubkey) -> Result<Pubkey, String> {
     let source = mintbeam_feeds::asset_binding::major_source(paired)
         .ok_or_else(|| format!("paired={paired}, expected supported SOL or USDC major"))?;
-    Ok(Pubkey::find_program_address(
-        &[&0u16.to_le_bytes(), &source.feed_id],
+    Ok(push_price_address_of(&source.feed_id))
+}
+
+/// The shard-zero push account of any Pyth feed id (how fresh it is varies by feed).
+/// Example: `push_price_address_of(&FeedId::from_hex(BTC)?.0)`.
+pub fn push_price_address_of(feed_id: &[u8; 32]) -> Pubkey {
+    Pubkey::find_program_address(
+        &[&0u16.to_le_bytes(), feed_id],
         &pyth_solana_receiver_sdk::PYTH_PUSH_ORACLE_ID,
     )
-    .0)
+    .0
 }
