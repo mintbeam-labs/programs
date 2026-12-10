@@ -1,0 +1,9 @@
+json_rpc_url: "https://api.mainnet-beta.solana.com"
+websocket_url: ""
+# Relative to the repository root: run `solana -C scripts/solana-mainnet.yml` from there.
+# Every signing call passes --keypair explicitly (scripts/deploy-mainnet.sh does), so the
+# default below must never exist: a command that forgets --keypair fails instead of
+# reaching for some other wallet.
+keypair_path: "/nonexistent/mintbeam-mainnet-explicit-keypair-required.json"
+address_labels: {}
+commitment: "confirmed"
