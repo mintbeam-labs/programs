@@ -6,6 +6,7 @@ import pathlib
 import tempfile
 import unittest
 
+import fake_accounts
 import fork_rehearsal
 import program_ids
 
@@ -14,6 +15,12 @@ MAINNET = "https://rpc.example.com/v1/k3y?api-key=s3cret"
 RECEIVER = "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ"
 PROGRAMDATA = "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo"
 PYTH = "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE"
+FEED = "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
+SYSVAR = "Sysvar1111111111111111111111111111111111111"
+NOW = 1_796_927_228
+# How the keeper prints a read_price refused for age (keeper/src/mainnet_majors.rs).
+STALE_REFUSAL = ('{"InstructionError":[0,{"Custom":6009}]} ["Program log: age=67s '
+                 '(publish_time=1796927161 now=1796927228), expected <= 60s", "Error Code: StalePrice"]')
 
 
 def account(owner: str, raw: bytes, executable: bool = False) -> dict:
@@ -87,31 +94,51 @@ class ClockAndReadTests(unittest.TestCase):
         fork_rehearsal.sync_clock(rpc, FORK, 1_796_927_228_000)
         self.assertEqual(rpc.calls, [(FORK, "surfnet_timeTravel", [{"absoluteTimestamp": 1_796_927_228_000}])])
 
-    def output(self, read_price: dict | None, readable: bool) -> dict:
-        state = {"symbol": "SOL/USD", "price_account": PYTH, "readable": readable, "age_secs": 3,
-                 "confidence_bps": 4, "refusal": None if readable else "StalePrice",
-                 "price": {"mantissa": "13312345678", "decimal": "133.12345678"}}
-        read = {"symbol": "SOL/USD", "price": read_price, "refusal": None if read_price else "0x1771"}
-        return {"plan": {"pyth": [state]}, "reads": [read]}
+    def fork_with(self, publish_time: int) -> FakeJsonRpc:
+        """A fork whose clock is NOW and whose SOL/USD account was published at `publish_time`."""
+        return FakeJsonRpc({fork_rehearsal.layouts.CLOCK: account(SYSVAR, fake_accounts.clock_bytes(NOW)),
+                            PYTH: account(RECEIVER, fake_accounts.price_update_bytes(13_312_345_678, publish_time)),
+                            FEED: account(PROGRAMDATA, fake_accounts.feed_config_bytes(60))})
 
-    def test_a_read_must_match_its_pyth_account(self) -> None:
+    def output(self, read_price: dict | None, refusal: str | None = None) -> dict:
+        read = {"symbol": "SOL/USD", "feed": FEED, "price_account": PYTH, "price": read_price, "refusal": refusal}
+        return {"plan": {"pyth": []}, "reads": [read]}
+
+    def test_a_read_must_equal_the_account_it_read_through(self) -> None:
         same = {"mantissa": "13312345678", "decimal": "133.12345678"}
-        line = fork_rehearsal.compare_reads(self.output(same, True))[0]
-        self.assertIn("133.12345678 = Pyth account", line)
-        with self.assertRaisesRegex(ValueError, "expected Pyth's 13312345678"):
-            fork_rehearsal.compare_reads(self.output({"mantissa": "1", "decimal": "x"}, True))
+        line = fork_rehearsal.compare_reads(self.fork_with(NOW - 3), FORK, self.output(same))[0]
+        self.assertIn("133.12345678 = the account's price", line)
+        self.assertIn("is 3 s old at the fork's clock, limit 60 s", line)
+        with self.assertRaisesRegex(ValueError, "expected the account's 13312345678"):
+            fork_rehearsal.compare_reads(self.fork_with(NOW - 3), FORK, self.output({"mantissa": "1", "decimal": "x"}))
 
-    def test_a_refusal_is_accepted_only_when_pyth_is_unreadable(self) -> None:
-        self.assertIn("refused as Pyth is (StalePrice", fork_rehearsal.compare_reads(self.output(None, False))[0])
-        with self.assertRaisesRegex(ValueError, "expected the readable Pyth price"):
-            fork_rehearsal.compare_reads(self.output(None, True))
+    def test_a_stale_refusal_is_accepted_when_the_account_is_past_the_limit(self) -> None:
+        rpc = self.fork_with(NOW - 67)
+        line = fork_rehearsal.compare_reads(rpc, FORK, self.output(None, STALE_REFUSAL))[0]
+        self.assertIn("refused as StalePrice, rightly", line)
+        self.assertIn("is 67 s old", line)
+        addresses = rpc.calls[0][2][0]
+        self.assertEqual((rpc.calls[0][0], addresses), (FORK, [fork_rehearsal.layouts.CLOCK, PYTH, FEED]))
+
+    def test_a_refusal_with_a_fresh_account_fails(self) -> None:
+        with self.assertRaisesRegex(ValueError, "is 60 s old at the fork's clock, limit 60 s, expected a price"):
+            fork_rehearsal.compare_reads(self.fork_with(NOW - 60), FORK, self.output(None, STALE_REFUSAL))
+
+    def test_another_refusal_fails_even_with_a_stale_account(self) -> None:
+        refusal = '{"InstructionError":[0,{"Custom":6010}]} ["Error Code: ConfidenceTooWide"]'
+        with self.assertRaisesRegex(ValueError, "ConfidenceTooWide"):
+            fork_rehearsal.compare_reads(self.fork_with(NOW - 67), FORK, self.output(None, refusal))
 
     def test_the_command_line_names_its_usage(self) -> None:
         with self.assertRaisesRegex(ValueError, "stand-in-source"):
             fork_rehearsal.run(["nope"], FakeJsonRpc({}))
         printed = fork_rehearsal.run(["sync-clock", FORK], FakeJsonRpc({}))
         self.assertEqual(json.loads(printed), {"ok": True})
-
+        with tempfile.TemporaryDirectory() as folder:
+            output = pathlib.Path(folder) / "majors.json"
+            output.write_text(json.dumps(self.output(None, STALE_REFUSAL)))
+            printed = fork_rehearsal.run(["compare-reads", FORK, str(output)], self.fork_with(NOW - 67))
+        self.assertIn("rightly", printed)
 
 if __name__ == "__main__":
     unittest.main()

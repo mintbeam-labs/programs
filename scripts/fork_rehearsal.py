@@ -1,6 +1,6 @@
 """Helpers of scripts/rehearse-mainnet.sh: a stand-in mainnet id in a copy of the source,
 an offline surfpool fork seeded with mainnet accounts read once, its clock, and the check
-that each major's simulated read matches its Pyth account.
+that each major's simulated read matches the Pyth account it read through.
 
 The fork runs offline (`surfpool start --offline`) and is seeded up front: a fork that
 fetches lazily from the public mainnet RPC (2026-12-10) answered each upload transaction
@@ -10,7 +10,7 @@ with "Blockhash not found" after the first 120 of 343. Offline, the same upload 
 Usage: python3 scripts/fork_rehearsal.py stand-in-source <lib.rs> <stand-in id>
        python3 scripts/fork_rehearsal.py seed <fork url> <mainnet url> <address>...
        python3 scripts/fork_rehearsal.py sync-clock <fork url>
-       python3 scripts/fork_rehearsal.py compare-reads <register-mainnet-majors output.json>
+       python3 scripts/fork_rehearsal.py compare-reads <fork url> <register-mainnet-majors output.json>
 """
 
 import base64
@@ -22,11 +22,14 @@ import urllib.parse
 import urllib.request
 from typing import Callable
 
+import account_layouts as layouts
 import program_ids
 
 UPGRADEABLE_LOADER = "BPFLoaderUpgradeab1e11111111111111111111111"
 # UpgradeableLoaderState::Program: u32 tag 2, then the programdata address.
 PROGRAM_TAG = (2).to_bytes(4, "little")
+# The Anchor error name `read_price` reports for a price past the feed's age limit.
+STALE_PRICE = "StalePrice"
 USAGE = __doc__.split("Usage: ")[1].strip()
 
 # (url, method, params) -> the JSON-RPC result; tests pass a named fake.
@@ -132,31 +135,50 @@ def sync_clock(rpc: JsonRpc, fork: str, now_ms: int) -> object:
     return rpc(fork, "surfnet_timeTravel", [{"absoluteTimestamp": now_ms}])
 
 
-def compare_reads(output: dict) -> list[str]:
-    """Each major's simulated read beside its Pyth account, as printed lines; refuses a
-    read whose price differs from the account's or that fails while the account is readable.
+def compare_reads(rpc: JsonRpc, fork: str, output: dict) -> list[str]:
+    """Each major's simulated read beside the account it was read through, as printed
+    lines. The account, the feed's limit and the clock come from the fork itself, after the
+    read: a price must equal the account's, and a refusal is accepted only when it names
+    StalePrice and the account is older than the feed's limit at the fork's clock. The
+    plan's Pyth state is not used: it predates registration, and a public account can turn
+    stale in between (SOL/USD went from 55 s to 67 s on 2026-12-10).
 
-    Example: compare_reads(json.loads(register_mainnet_majors_stdout)).
+    Example: compare_reads(http_json_rpc, fork, json.loads(register_mainnet_majors_stdout)).
     """
-    pyth = {state["symbol"]: state for state in output["plan"]["pyth"]}
-    return [compared(read, pyth[read["symbol"]]) for read in output["reads"]]
+    reads = output["reads"]
+    addresses = [layouts.CLOCK] + [key for read in reads for key in (read["price_account"], read["feed"])]
+    raw = {address: base64.b64decode(account["data"][0])
+           for address, account in fetch_accounts(rpc, fork, addresses).items()}
+    now = layouts.clock_unix_timestamp(raw[layouts.CLOCK])
+    return [compared(read, raw, now) for read in reads]
 
 
-def compared(read: dict, state: dict) -> str:
-    """One major's read checked against its Pyth account state, as a printed line.
+def compared(read: dict, raw: dict[str, bytes], now: int) -> str:
+    """One major's read checked against its account at fork time `now`, as a printed line.
 
-    Example: compared(output["reads"][1], output["plan"]["pyth"][1]).
+    Example: compared(output["reads"][1], raw_accounts, clock_unix_timestamp(raw[CLOCK])).
     """
-    symbol = read["symbol"]
+    symbol, account = read["symbol"], read["price_account"]
+    pyth = layouts.pyth_price(raw[account])
+    age, limit = now - pyth["publish_time"], layouts.feed_max_price_age(raw[read["feed"]])
+    measured = f"its price account {account} is {age} s old at the fork's clock, limit {limit} s"
     if read["price"] is None:
-        if state.get("readable"):
-            raise ValueError(f"{symbol} read refused ({read['refusal']}), expected the readable Pyth price")
-        return f"{symbol}: refused as Pyth is ({state.get('refusal')}, age {state.get('age_secs')} s)"
-    expected = state["price"]["mantissa"]
-    if read["price"]["mantissa"] != expected:
-        raise ValueError(f"{symbol} read {read['price']['mantissa']}, expected Pyth's {expected}")
-    measured = f"age {state['age_secs']} s, conf {state['confidence_bps']} bps"
-    return f"{symbol}: {read['price']['decimal']} = Pyth account {state['price_account']} ({measured})"
+        return refusal_checked(symbol, read["refusal"], age > limit, measured)
+    if int(read["price"]["mantissa"]) != pyth["mantissa"]:
+        raise ValueError(f"{symbol} read {read['price']['mantissa']}, "
+                         f"expected the account's {pyth['mantissa']}; {measured}")
+    return f"{symbol}: {read['price']['decimal']} = the account's price; {measured}"
+
+
+def refusal_checked(symbol: str, refusal: str, stale: bool, measured: str) -> str:
+    """A refusal is right only as a stale price from a stale account; else it is an error.
+
+    Example: refusal_checked("SOL/USD", read["refusal"], age > limit, measured).
+    """
+    if not stale or STALE_PRICE not in refusal:
+        raise ValueError(f"{symbol} read refused ({refusal}) while {measured}, "
+                         f"expected a price, or {STALE_PRICE} from an account past its limit")
+    return f"{symbol}: refused as {STALE_PRICE}, rightly: {measured}"
 
 
 def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
@@ -169,8 +191,9 @@ def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
         return "\n".join(json.dumps(line) for line in lines)
     if command == "sync-clock" and len(rest) == 1:
         return json.dumps(sync_clock(rpc, rest[0], int(time.time() * 1000)))
-    if command == "compare-reads" and len(rest) == 1:
-        return "\n".join(compare_reads(json.loads(pathlib.Path(rest[0]).read_text())))
+    if command == "compare-reads" and len(rest) == 2:
+        output = json.loads(pathlib.Path(rest[1]).read_text())
+        return "\n".join(compare_reads(rpc, rest[0], output))
     raise ValueError(f"arguments {arguments}, expected {USAGE}")
 
 

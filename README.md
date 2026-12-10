@@ -244,6 +244,9 @@ shows a simulated read (`reads[].price`) equal to the Pyth account's price.
 To rehearse the whole path on a local surfpool fork with throwaway keys and a stand-in id,
 reading mainnet accounts once and sending nothing to any public cluster:
 `scripts/rehearse-mainnet.sh --scratch <folder outside the repository> [--port <port>]`.
+Its reads pass when each price equals the account it was read through, or when a refusal is
+`StalePrice` from an account already past the feed's limit at the fork's clock: the public
+accounts are copied from mainnet and some are minutes old there.
 
 ### Program id per cluster
 

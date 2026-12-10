@@ -22,7 +22,9 @@
 #      cluster (a devnet build, a mainnet build with `mock-oracle`, the default keeper),
 #      estimate above the ceiling;
 #   4. deploy (dry run, then real), then refusal: the id held by another authority;
-#   5. register-mainnet-majors (dry run, then real), reads compared with Pyth;
+#   5. register-mainnet-majors (dry run, then real), each read compared with the account it
+#      went through, on the fork: a refusal passes only as StalePrice from an account past
+#      the feed's limit at the fork's clock (a public account may turn stale mid-run);
 #   6. register-dex from an unprivileged visitor on a real PumpSwap pool, and read-dex;
 #   7. second deploy (an upgrade by the separate authority), second setup (nothing to do);
 #   8. the fork's mainnet.json and the cost table. The fork is stopped on exit.
@@ -279,7 +281,7 @@ deploy_and_register() {
     step "register-mainnet-majors, dry run" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING" --dry-run
     refresh_prices
     step "register-mainnet-majors" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
-    python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$SCRATCH/logs/$STEP.out"
+    python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$FORK" "$SCRATCH/logs/$STEP.out"
 }
 
 visitor_and_reruns() {
