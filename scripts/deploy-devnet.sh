@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Deploys exactly `mintbeam_feeds` and `mintbeam_predict` to devnet, with the deployer key
-# as payer and upgrade authority. Prints the plan before sending anything.
+# Deploys exactly `mintbeam_feeds` and `mintbeam_predict` to devnet, paid by the deployer
+# key. The upgrade authority is a separate key when .keys/devnet-upgrade-authority.json
+# exists (the deployer key also runs the keeper, so it may sit on a server), else the
+# deployer key itself. Prints the plan before sending anything.
 #
 # Refuses to run when:
 #   - the RPC's genesis hash is not devnet's (a local URL needs --rehearsal instead,
@@ -12,7 +14,8 @@
 #   - a program id is already taken by another upgrade authority;
 #   - the payer holds less than the estimate (rent of both programs plus write fees).
 #
-# Keys, all git-ignored in .keys/ (mode 600): devnet-deployer.json (payer and upgrade
+# Keys, all git-ignored in .keys/ (mode 600): devnet-deployer.json (payer),
+# devnet-upgrade-authority.json (upgrade authority, optional: without it the payer is the
 # authority), mintbeam_feeds-keypair.json and mintbeam_predict-keypair.json (the program
 # ids, copied from target/deploy/ so that a clean build cannot lose them), and
 # <program>-buffer.json, created here so that an interrupted upload resumes into the same
@@ -38,6 +41,7 @@ cd "$(dirname "$0")/.."
 readonly DEVNET_GENESIS="EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
 readonly CLI_CONFIG="scripts/solana-devnet.yml"
 readonly DEPLOYER_KEY=".keys/devnet-deployer.json"
+readonly UPGRADE_AUTHORITY_KEY=".keys/devnet-upgrade-authority.json"
 readonly PROGRAMS="mintbeam_feeds mintbeam_predict"
 # pm-AMM, Metaplex Token Metadata, Pyth receiver, the Wormhole receiver it names.
 readonly DEPENDENCIES="GV1FMGHRYBjQLaghE5fnGuYCuCcpdt3GD5xEX3TwN16y
@@ -67,6 +71,8 @@ CLOSE_BUFFERS=0
 URL="https://api.devnet.solana.com"
 PAYER="$DEPLOYER_KEY"
 PAYER_ADDRESS=""
+AUTHORITY=""
+AUTHORITY_ADDRESS=""
 ESTIMATE_LAMPORTS=0
 PARSED_COUNT=1
 
@@ -171,7 +177,19 @@ check_cluster() {
 check_payer() {
     [ -f "$PAYER" ] || die "payer keypair '$PAYER' not found, expected a solana-keygen JSON file"
     PAYER_ADDRESS="$(solana-keygen pubkey "$PAYER")"
-    echo "payer:    $PAYER_ADDRESS ($PAYER), also the upgrade authority"
+    echo "payer:    $PAYER_ADDRESS ($PAYER)"
+    check_authority
+}
+
+# The key that signs deploys and upgrades (and owns the upload buffers). A rehearsal's
+# throwaway payer is always its own authority.
+check_authority() {
+    AUTHORITY="$PAYER"
+    if [ "$REHEARSAL" -eq 0 ] && [ -f "$UPGRADE_AUTHORITY_KEY" ]; then
+        AUTHORITY="$UPGRADE_AUTHORITY_KEY"
+    fi
+    AUTHORITY_ADDRESS="$(solana-keygen pubkey "$AUTHORITY")"
+    echo "authority: $AUTHORITY_ADDRESS ($AUTHORITY), signs deploys and upgrades"
 }
 
 declared_id() {
@@ -217,7 +235,7 @@ program_action() {
         die "cannot read program $id at '$(shown_url)': $shown"
     fi
     authority="$(printf '%s\n' "$shown" | sed -n 's/^Authority: //p')"
-    [ "$authority" = "$PAYER_ADDRESS" ] || die "program $id exists with upgrade authority '$authority', expected $PAYER_ADDRESS"
+    [ "$authority" = "$AUTHORITY_ADDRESS" ] || die "program $id exists with upgrade authority '$authority', expected $AUTHORITY_ADDRESS ($AUTHORITY)"
     echo "upgrade"
 }
 
@@ -268,7 +286,7 @@ ensure_buffer_key() {
 }
 
 deploy_flags() {
-    echo "--program-id .keys/$1-keypair.json --buffer $(buffer_key "$1") --upgrade-authority $PAYER" \
+    echo "--program-id .keys/$1-keypair.json --buffer $(buffer_key "$1") --upgrade-authority $AUTHORITY" \
         "--use-rpc --max-sign-attempts $MAX_SIGN_ATTEMPTS --with-compute-unit-price $COMPUTE_UNIT_PRICE"
 }
 
@@ -307,7 +325,8 @@ close_buffers() {
         [ -f "$key" ] || continue
         address="$(solana-keygen pubkey "$key")"
         if sol_read account "$address" >/dev/null 2>&1; then
-            sol program close "$address" --recipient "$PAYER_ADDRESS" --bypass-warning 2>&1 | redact_url
+            # The loader makes a buffer's authority the program's upgrade authority.
+            sol program close "$address" --authority "$AUTHORITY" --recipient "$PAYER_ADDRESS" --bypass-warning 2>&1 | redact_url
         fi
         rm -f "$key"
         echo "closed:   buffer $address of $name"
