@@ -50,6 +50,7 @@ pub mod round_transactions;
 pub mod setup;
 pub mod setup_runner;
 pub mod signed_payload;
+pub mod spend_ledger;
 pub mod wall_clock;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
