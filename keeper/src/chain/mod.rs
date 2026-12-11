@@ -16,6 +16,7 @@ use solana_transaction::Transaction;
 pub mod clock;
 pub mod fakes;
 pub mod http_rpc;
+pub mod priced_sender;
 pub mod sender;
 pub mod simulation;
 
