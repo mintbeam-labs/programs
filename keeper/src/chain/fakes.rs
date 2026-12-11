@@ -233,3 +233,39 @@ pub struct NoWait;
 impl Waiter for NoWait {
     fn wait(&self, _duration: Duration) {}
 }
+
+/// FIXTURE data: a fully verified `PriceUpdateV2` account of the Pyth receiver holding
+/// `price` (expo −8) for `feed_id` at `publish_time`. Hand-built, not a signed update.
+///
+/// Example: `rpc.put(account, fixture_price_update(btc, 9_700_000_000_000, now - 5));`
+pub fn fixture_price_update(feed_id: [u8; 32], price: i64, publish_time: i64) -> ChainAccount {
+    use anchor_lang::AccountSerialize;
+    use pyth_solana_receiver_sdk::price_update::{
+        PriceFeedMessage, PriceUpdateV2, VerificationLevel,
+    };
+    let price_message = PriceFeedMessage {
+        feed_id,
+        price,
+        conf: price.unsigned_abs() / 10_000,
+        exponent: -8,
+        publish_time,
+        prev_publish_time: publish_time - 1,
+        ema_price: price,
+        ema_conf: price.unsigned_abs() / 10_000,
+    };
+    let update = PriceUpdateV2 {
+        write_authority: Pubkey::new_unique(),
+        verification_level: VerificationLevel::Full,
+        price_message,
+        posted_slot: 1,
+    };
+    let mut data = Vec::new();
+    update
+        .try_serialize(&mut data)
+        .expect("serialize PriceUpdateV2");
+    ChainAccount {
+        lamports: 1_000_000,
+        owner: pyth_solana_receiver_sdk::ID,
+        data,
+    }
+}
