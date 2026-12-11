@@ -252,9 +252,11 @@ Its reads pass when each price equals the account it was read through, or when a
 `StalePrice` from an account already past the feed's limit at the fork's clock: the public
 accounts are copied from mainnet and some are minutes old there. It then rehearses
 `publish-mainnet-prices` from a throwaway hot key: its refusals, a ceiling below one
-publication, and two publications of the saved signed updates of `tests/fixtures/pyth`
+publication, and three publications of the saved signed updates of `tests/fixtures/pyth`
 served by `scripts/fake_hermes.py` (the fork's BTC/USD and ETH/USD accounts are aged to before
-them first; each account must then hold exactly the posted message). With `PYTH_API_KEY` in
+them first; each account must then hold exactly the posted message). Before the third, an
+unprivileged visitor sends 0.001 SOL to each of the hot key's encoded VAA addresses; that
+publication must still land and return both transfers to the hot key. With `PYTH_API_KEY` in
 the environment it also publishes from Pyth's Hermes and reads the majors back; without it,
 it says that step was skipped.
 
@@ -341,7 +343,8 @@ target/release/mintbeam-keeper publish-mainnet-prices --keypair <hot key file> \
 It checks mainnet's genesis (or a local fork with `--rehearsal`), the build, and the key: it
 refuses the owner's publisher `3JUPTgTa…` (the deploy payer), the upgrade authority `CJ841sEq…`
 and the publisher and upgrade authority `--deployments` names (default
-`deployments/mainnet.json`), so neither ever sits on a server. Then one tick per slot of
+`deployments/mainnet.json`), so neither ever sits on a server. It prints its settings on
+stderr, with the hot key's two encoded VAA addresses (`vaas:`). Then one tick per slot of
 `--every-secs` (default 15, at least 5), on a fixed grid. Each tick:
 
 1. reads the three accounts at the cluster's clock: BTC/USD and ETH/USD are due every tick,
@@ -350,18 +353,26 @@ and the publisher and upgrade authority `--deployments` names (default
    10,000,000);
 3. skips the tick (`capped`) if the fees of the last 24 h plus the most this publication can
    cost would pass `--max-spend-lamports-per-day`; the fees are kept in `--spend-ledger` (one
-   JSON line each), so a restart does not reset them;
+   JSON line each), so a restart does not reset them, and a transaction that lands and fails
+   counts too, since it was charged its fee;
 4. asks Hermes for the latest signed updates of the due majors, and keeps those newer than
    their account;
 5. sends two transactions, each signed by the hot key alone: the first closes the previous
    publication's encoded VAA, creates this one at an address derived from the hot key
    (`create_account_with_seed`, the two seeds alternate), writes it and verifies its
-   guardian signatures with Wormhole; the second posts each update through the push oracle
+   guardian signatures with Wormhole. An address holds a VAA only when the Wormhole receiver
+   owns it: anybody can send lamports to it, and where someone has, the hot key tops them up
+   to the rent and takes the account over (`allocate_with_seed`), getting them back at the
+   next close. An account of any other program there, which cannot exist without the hot
+   key's signature, is left alone and named in the line, and the VAA goes to the other
+   address. The second transaction posts each update through the push oracle
    (which has the receiver store it, fully verified). Each has a compute limit of its
    simulated units plus 10 % and 1,000, and `--priority-fee-micro-lamports` (default 1,000);
 6. prints one JSON line: the posts, each transaction (signature, fee, units, limit,
-   priority), `fee_lamports`, `rent_moved_lamports`, the fees of the last 24 h, the ceiling,
-   and `tick_ms`, the tick's duration.
+   priority), `failed_transaction` (one that landed and failed, else null), `fee_lamports`,
+   `rent_moved_lamports` (negative when a close returns a stranger's lamports too),
+   `foreign_vaa_accounts` (address and owner), the fees of the last 24 h, the ceiling, and
+   `tick_ms`, the tick's duration.
 
 A publication still in flight when the next slot comes makes that slot pass unused (an
 `overrun` line says how many): publications never overlap or queue up. `--once` runs one
@@ -374,7 +385,7 @@ transactions of 85,789 and 93,399 compute units, 10,000 lamports in signatures a
 in priority at the default; at 15 s, 5,760 publications a day cost about 58,800,000 lamports
 (0.059 SOL). A tick that also posts SOL/USD sends a third transaction, about 15,260 lamports
 in all; were the sponsor to stop, that is 88,000,000 a day. The ceiling above covers that case
-and the bound each tick reserves before it sends (44,800 lamports at most), so SOL/USD stays
+and the bound each tick reserves before it sends (57,600 lamports at most), so SOL/USD stays
 fresh without the publisher pausing. The hot key also
 keeps one encoded VAA's rent locked between publications, 1,199,950 lamports on mainnet,
 which returns when that VAA is closed; the price accounts exist already and cost no rent.
@@ -462,7 +473,8 @@ cluster (the first three only when run without `--dry-run`):
 - `mintbeam-keeper publish-mainnet-prices`, from the keeper's `mainnet` build only, to mainnet
   only, signed by a hot key that may be neither the publisher nor the upgrade authority, under
   a daily ceiling and a balance floor. Before signing, it refuses any instruction outside four
-  programs: System (`create_account_with_seed` of its own encoded VAA), the Wormhole receiver
+  programs: System (`create_account_with_seed` of its own encoded VAA, or `transfer` and
+  `allocate_with_seed` to take over its address from a stranger's lamports), the Wormhole receiver
   (`init`, `write`, `verify` and `close_encoded_vaa`), the Pyth push oracle
   (`update_price_feed`) and ComputeBudget. It changes no Mintbeam account: only the hot key's
   balance, its two encoded VAA addresses and the push oracle's shard-0 accounts of the majors,
