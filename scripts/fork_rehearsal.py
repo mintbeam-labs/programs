@@ -121,9 +121,11 @@ def seed(rpc: JsonRpc, fork: str, mainnet: str, addresses: list[str]) -> list[di
     """
     accounts = fetch_accounts(rpc, mainnet, addresses)
     followed = [data for data in map(programdata_of, accounts.values()) if data]
-    if followed:
-        accounts.update(fetch_accounts(rpc, mainnet, followed))
-    return [set_account(rpc, fork, address, account) for address, account in accounts.items()]
+    code = fetch_accounts(rpc, mainnet, followed) if followed else {}
+    # Code first: surfpool loads a program when its account is set, and one set before its
+    # programdata then runs as a stub that succeeds in 2 compute units without doing anything.
+    ordered = {**code, **{address: account for address, account in accounts.items() if address not in code}}
+    return [set_account(rpc, fork, address, account) for address, account in ordered.items()]
 
 
 def sync_clock(rpc: JsonRpc, fork: str, now_ms: int) -> object:

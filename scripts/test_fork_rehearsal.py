@@ -69,9 +69,10 @@ class SeedTests(unittest.TestCase):
         rpc = FakeJsonRpc({RECEIVER: program, PROGRAMDATA: account(fork_rehearsal.UPGRADEABLE_LOADER, b"\x03" * 50),
                            PYTH: account(RECEIVER, b"\x22" * 134)})
         lines = fork_rehearsal.seed(rpc, FORK, MAINNET, [RECEIVER, PYTH])
-        self.assertEqual([line["address"] for line in lines], [RECEIVER, PYTH, PROGRAMDATA])
+        self.assertEqual([line["address"] for line in lines], [PROGRAMDATA, RECEIVER, PYTH],
+                         "a program set before its code runs as a stub on surfpool")
         self.assertEqual(rpc.methods(), ["getMultipleAccounts"] * 2 + ["surfnet_setAccount"] * 3)
-        set_pyth = [params for url, method, params in rpc.calls if method == "surfnet_setAccount"][1]
+        set_pyth = [params for url, method, params in rpc.calls if method == "surfnet_setAccount"][2]
         self.assertEqual(set_pyth[1]["data"], "22" * 134)
         self.assertTrue(all(url == FORK for url, method, _ in rpc.calls if method == "surfnet_setAccount"))
 
