@@ -1,6 +1,7 @@
 //! `deployments/mainnet.json`: the shape of `devnet.json` restricted to what mainnet has:
-//! the Feeds program, its publisher and upgrade authority, the three majors and the Pyth
-//! accounts they read. Written by `register-mainnet-majors`, never by hand; public data only.
+//! the Feeds program, its publisher and upgrade authority, the three majors, the Pyth
+//! accounts they read and who keeps each one fresh. Written by `register-mainnet-majors`,
+//! never by hand; public data only.
 
 use anchor_lang::prelude::Pubkey;
 use serde_json::{json, Value};
@@ -9,6 +10,8 @@ use crate::deployment_file::feed_json;
 use crate::dex_deployment::keep_dex_feeds;
 use crate::mainnet_guard::MajorsCluster;
 use crate::mainnet_majors::MajorTarget;
+use crate::publish_args::DEFAULT_EVERY_SECS;
+use crate::publish_plan::SPONSORED_MAJORS;
 use crate::setup::FeedTarget;
 
 /// What one run of `register-mainnet-majors` found or made.
@@ -48,7 +51,22 @@ fn major_json(major: &MajorTarget) -> Value {
     };
     let mut entry = feed_json(&target);
     entry["price_account"] = json!(major.price_account.to_string());
+    entry["price_refresh"] = price_refresh_json(major.asset.symbol);
     entry
+}
+
+/// Who rewrites the major's price account, and the promise a reader can rely on.
+///
+/// Example: `price_refresh_json("BTC/USD")["about_every_secs"] == 15`.
+pub fn price_refresh_json(symbol: &str) -> Value {
+    let anyone = "pyth_push_oracle update_price_feed is permissionless: a program that needs a \
+fresher price passes its own verified update in the same transaction";
+    if SPONSORED_MAJORS.contains(&symbol) {
+        return json!({"by": "Pyth's sponsor, about every 55 s", "anyone": anyone,
+            "fallback": "publish-mainnet-prices once the account is older than 60 s"});
+    }
+    json!({"by": "publish-mainnet-prices", "about_every_secs": DEFAULT_EVERY_SECS,
+        "anyone": anyone})
 }
 
 fn derivations_json() -> Value {
@@ -92,6 +110,41 @@ mod tests {
         for absent in ["keeper", "collateral", "series"] {
             assert!(content.get(absent).is_none(), "{absent} in {content}");
         }
+    }
+
+    /// Only the mainnet build compiles the deployed Feeds id the file records.
+    #[cfg(feature = "mainnet")]
+    #[test]
+    fn the_committed_file_is_what_the_code_writes_for_its_own_record() {
+        use std::str::FromStr;
+        let committed: Value =
+            serde_json::from_str(include_str!("../../deployments/mainnet.json")).unwrap();
+        let key = |name: &str| Pubkey::from_str(committed[name].as_str().unwrap()).unwrap();
+        let record = MainnetRecord {
+            cluster: MajorsCluster::Mainnet,
+            genesis_hash: committed["genesis_hash"].as_str().unwrap().into(),
+            publisher: key("publisher"),
+            upgrade_authority: Some(key("upgrade_authority")),
+            majors: major_targets(&key("publisher")),
+        };
+        assert_eq!(
+            mainnet_deployment_json(&record, Some(&committed)),
+            committed
+        );
+    }
+
+    #[test]
+    fn sol_is_refreshed_by_its_sponsor_and_the_others_by_the_publisher() {
+        assert_eq!(price_refresh_json("BTC/USD")["about_every_secs"], 15);
+        assert_eq!(
+            price_refresh_json("ETH/USD")["by"],
+            "publish-mainnet-prices"
+        );
+        let sol = price_refresh_json("SOL/USD");
+        assert!(
+            sol["by"].as_str().unwrap().contains("sponsor")
+                && sol.get("about_every_secs").is_none()
+        );
     }
 
     #[test]

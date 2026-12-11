@@ -13,6 +13,11 @@
         "max_price_age_secs": 60
       },
       "price_account": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+      "price_refresh": {
+        "about_every_secs": 15,
+        "anyone": "pyth_push_oracle update_price_feed is permissionless: a program that needs a fresher price passes its own verified update in the same transaction",
+        "by": "publish-mainnet-prices"
+      },
       "pyth_feed_id": "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
       "symbol": "BTC/USD"
     },
@@ -24,6 +29,11 @@
         "max_price_age_secs": 60
       },
       "price_account": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+      "price_refresh": {
+        "anyone": "pyth_push_oracle update_price_feed is permissionless: a program that needs a fresher price passes its own verified update in the same transaction",
+        "by": "Pyth's sponsor, about every 55 s",
+        "fallback": "publish-mainnet-prices once the account is older than 60 s"
+      },
       "pyth_feed_id": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
       "symbol": "SOL/USD"
     },
@@ -35,6 +45,11 @@
         "max_price_age_secs": 60
       },
       "price_account": "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC",
+      "price_refresh": {
+        "about_every_secs": 15,
+        "anyone": "pyth_push_oracle update_price_feed is permissionless: a program that needs a fresher price passes its own verified update in the same transaction",
+        "by": "publish-mainnet-prices"
+      },
       "pyth_feed_id": "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
       "symbol": "ETH/USD"
     }
