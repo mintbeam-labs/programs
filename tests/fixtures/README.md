@@ -11,14 +11,15 @@ Everything here is local test material. None of it is a real secret or real mone
 | `programs/pyth_solana_receiver.so` | The deployed Pyth Solana receiver (`rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ`), 481,504 bytes, SHA-256 `543b7a43b58607ba368a5ce76bff9f51408470f1a1e2fb174393dbdf1f5e1a5a`. | Refreshed read-only from devnet on 2026-12-07 at 05:49 UTC; command below, trimmed to ELF length. |
 | `programs/wormhole_receiver.so` | The Wormhole receiver the Pyth receiver config names (`HDwcJBJXjL9FpJ7UBsYBtaDjsBUhuLCUYoz3zr8SWWaQ`), 426,864 bytes, SHA-256 `51c30071d5e70492c2c48be869ac29b9f036b5fe2c3552743e01faf4b3160ca2`. It verifies the guardian signatures of the VAA. | Refreshed read-only from devnet on 2026-12-07 at 05:49 UTC; command below, trimmed to ELF length. |
 | `programs/raydium_cpmm.so` | The deployed Raydium CPMM (`CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C`), 749,848 bytes, SHA-256 `2d9e1c76fd3f760542b19067f3eafaef5febb66bcbfe86bb09f5c7c7b16591de`. `tests/audit_dex_manipulation.rs` swaps through it in the same transaction as a DEX feed read. | Dumped read-only from mainnet-beta on 2026-12-10 (raw dump 793,824 bytes); command below with `--url mainnet-beta`, trimmed to ELF length. |
+| `programs/pyth_push_oracle.so` | The Pyth push oracle (`pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT`), 277,192 bytes, SHA-256 `b88b7220f48f2316ace59083b5f9ad73c82393609c5020f9fcf232103b14218d`. Its permissionless `update_price_feed` writes the shard-0 accounts Feeds' mainnet majors read; `tests/push_oracle_publication.rs` posts through it what `publish-mainnet-prices` sends. | Dumped read-only from mainnet-beta on 2026-12-10 (raw dump 279,184 bytes; last deployed in slot 261073328); command below with `--url mainnet-beta`, trimmed to ELF length. |
 | `pyth/` | REAL signed Pyth updates from Hermes (BTC/USD for one 5-minute window, SOL/USD and ETH/USD for one boundary) and three mainnet accounts the receiver reads. Public data; see `pyth/README.md`. | Fetched and dumped read-only on 2026-12-06. |
 
 Price data in the tests comes in two kinds:
 - **FIXTURE** prices: the round tests use the `tests/mock_oracle` program, a test double, and the
   edge-case Pyth tests (`pyth_fixture.rs`) write hand-built `PriceUpdateV2` accounts straight
   into the in-process chain. Neither carries a signature.
-- **REAL** prices: `pyth_real_receiver.rs`, `pyth_real_round.rs` and `release_build.rs` post
-  the signed Hermes updates in `pyth/` through the two deployed binaries above, so every
+- **REAL** prices: `pyth_real_receiver.rs`, `pyth_real_round.rs`, `push_oracle_publication.rs`
+  and `release_build.rs` post the signed Hermes updates in `pyth/` through the deployed binaries above, so every
   `PriceUpdateV2` they read was created by the real receiver after real Wormhole verification.
 
 ## Refresh program binaries
