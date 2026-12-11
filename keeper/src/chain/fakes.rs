@@ -39,6 +39,10 @@ pub struct FakeSolanaRpc {
     simulated: RefCell<Vec<Transaction>>,
     /// Accounts the next accepted send creates, as a landed transaction would.
     created_on_send: RefCell<Vec<(Pubkey, ChainAccount)>>,
+    /// Errors the next accepted sends land with, in order.
+    failed_landings: RefCell<VecDeque<String>>,
+    /// Signatures that landed and failed, with their error.
+    landed_failed: RefCell<HashMap<String, String>>,
 }
 
 impl FakeSolanaRpc {
@@ -109,6 +113,16 @@ impl FakeSolanaRpc {
         self.simulated.borrow().clone()
     }
 
+    /// The next accepted send lands and fails with `detail`, as one sent past preflight
+    /// would: the fee payer is charged its fee all the same.
+    ///
+    /// Example: `rpc.fail_next_landing("custom program error: 0x1772")`.
+    pub fn fail_next_landing(&self, detail: &str) {
+        self.failed_landings
+            .borrow_mut()
+            .push_back(detail.to_string());
+    }
+
     /// Lamports the fee payer loses per finalized transaction (default 0).
     ///
     /// Example: `rpc.set_fee_payer_cost(5_000)`.
@@ -165,12 +179,22 @@ impl SolanaRpc for FakeSolanaRpc {
             return Err(RpcError { method, detail });
         }
         self.sent.borrow_mut().push(transaction.clone());
+        let signature = transaction.signatures[0].to_string();
+        if let Some(detail) = self.failed_landings.borrow_mut().pop_front() {
+            self.landed_failed
+                .borrow_mut()
+                .insert(signature.clone(), detail);
+            return Ok(signature);
+        }
         let created: Vec<(Pubkey, ChainAccount)> = self.created_on_send.take();
         self.accounts.borrow_mut().extend(created);
-        Ok(transaction.signatures[0].to_string())
+        Ok(signature)
     }
 
-    fn signature_state(&self, _signature: &str) -> Result<SignatureState, RpcError> {
+    fn signature_state(&self, signature: &str) -> Result<SignatureState, RpcError> {
+        if let Some(detail) = self.landed_failed.borrow().get(signature) {
+            return Ok(SignatureState::Failed(detail.clone()));
+        }
         match self.dropped_at_height.get() {
             Some(_) => Ok(SignatureState::Pending),
             None => Ok(SignatureState::Finalized),

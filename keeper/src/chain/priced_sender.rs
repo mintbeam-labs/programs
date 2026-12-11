@@ -10,9 +10,32 @@ use solana_keypair::Keypair;
 use solana_message::Message;
 use solana_transaction::Transaction;
 
-use super::sender::{SentTransaction, TransactionSender};
+use super::sender::{SendError, SentTransaction, TransactionSender};
 use super::SolanaRpc;
 use crate::dex_price_read::telling_logs;
+
+/// Why a priced transaction did not land as asked, and what it was charged all the same:
+/// one that landed and failed paid its fee, which a spending ceiling must count.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PricedFailure {
+    pub detail: String,
+    pub charged: Option<PricedTransaction>,
+}
+
+impl From<String> for PricedFailure {
+    fn from(detail: String) -> Self {
+        PricedFailure {
+            detail,
+            charged: None,
+        }
+    }
+}
+
+impl std::fmt::Display for PricedFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.detail)
+    }
+}
 
 /// The most compute units one transaction may request.
 pub const MAX_COMPUTE_UNITS: u32 = 1_400_000;
@@ -65,6 +88,7 @@ pub fn unit_limit_for(units: u64) -> u32 {
 }
 
 /// Simulate, then send `instructions` with a measured limit at `micro_lamports_per_unit`.
+/// A transaction that lands and fails is an error carrying what it was charged.
 ///
 /// Example: `send_priced(&sender, &rpc, &[ix], &[&encoded], &[payer], 1_000)?.sent.fee`.
 pub fn send_priced(
@@ -74,19 +98,28 @@ pub fn send_priced(
     extra_signers: &[&Keypair],
     watched: &[Pubkey],
     micro_lamports_per_unit: u64,
-) -> Result<PricedTransaction, String> {
+) -> Result<PricedTransaction, PricedFailure> {
     let probe = with_budget(MAX_COMPUTE_UNITS, micro_lamports_per_unit, instructions);
     let units = simulated_units(rpc, &probe, &sender.payer())?;
     let compute_unit_limit = unit_limit_for(units);
     let budgeted = with_budget(compute_unit_limit, micro_lamports_per_unit, instructions);
-    let sent = sender
-        .send(&budgeted, extra_signers, watched)
-        .map_err(|e| e.to_string())?;
-    Ok(PricedTransaction {
+    let priced = |sent| PricedTransaction {
         sent,
         compute_unit_limit,
         micro_lamports_per_unit,
-    })
+    };
+    let sent = sender.send(&budgeted, extra_signers, watched);
+    sent.map(priced).map_err(|error| failure_of(error, priced))
+}
+
+/// A send error as the priced sender reports it, with what a landed failure was charged.
+fn failure_of(
+    error: SendError,
+    priced: impl Fn(SentTransaction) -> PricedTransaction,
+) -> PricedFailure {
+    let detail = error.to_string();
+    let charged = error.charged().map(priced);
+    PricedFailure { detail, charged }
 }
 
 /// `instructions` behind the two compute budget instructions.
@@ -184,9 +217,34 @@ mod tests {
         let error =
             send_priced(&sender, &rpc, &[transfer(&payer.pubkey())], &[], &[], 0).unwrap_err();
         assert!(
-            error.contains("Custom(1)") && error.contains("age=99s"),
+            error.detail.contains("Custom(1)") && error.detail.contains("age=99s"),
             "{error}"
         );
+        assert_eq!(error.charged, None);
         assert!(rpc.sent().is_empty());
+    }
+
+    #[test]
+    fn a_transaction_that_landed_and_failed_carries_its_charge_and_budget() {
+        let rpc = FakeSolanaRpc::default();
+        rpc.set_simulation(Simulation {
+            compute_units: 40_000,
+            ..Default::default()
+        });
+        rpc.set_fee_payer_cost(5_045);
+        rpc.fail_next_landing("custom program error: 0x1772");
+        let payer = Keypair::new();
+        let sender = TransactionSender::new(&rpc, &NoWait, &payer);
+        let watched = [payer.pubkey()];
+        let ix = transfer(&payer.pubkey());
+        let error = send_priced(&sender, &rpc, &[ix], &[], &watched, 1_000).unwrap_err();
+        assert!(error.detail.contains("0x1772"), "{error}");
+        let charged = error.charged.expect("charged");
+        let measured = (
+            charged.sent.fee,
+            charged.compute_unit_limit,
+            charged.sent.balance_deltas,
+        );
+        assert_eq!(measured, (5_045, 45_000, vec![-5_045]));
     }
 }

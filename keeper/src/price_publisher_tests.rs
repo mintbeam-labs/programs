@@ -214,6 +214,19 @@ fn a_refused_send_ends_the_publication_with_what_landed() {
 }
 
 #[test]
+fn a_transaction_that_landed_and_failed_is_charged_and_ends_the_publication() {
+    let (rpc, publisher) = (fake_cluster(), Keypair::new());
+    rpc.fail_next_landing("custom program error: 0x1772");
+    let outcome = publish_with(&rpc, &publisher);
+    let error = outcome.error.as_ref().expect("the publication stopped");
+    assert!(error.contains("0x1772"), "{error}");
+    assert!(outcome.landed.is_empty());
+    assert_eq!(outcome.failed.as_ref().map(|tx| tx.sent.fee), Some(5_000));
+    assert_eq!((outcome.fees(), outcome.rent_moved()), (5_000, 0));
+    assert_eq!(rpc.sent().len(), 1, "nothing after the failure");
+}
+
+#[test]
 fn an_instruction_for_another_program_is_refused() {
     let transfer = solana_system_interface::instruction::transfer(
         &Pubkey::new_unique(),

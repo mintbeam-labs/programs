@@ -32,8 +32,13 @@ pub struct SentTransaction {
 pub enum SendError {
     /// Refused before landing (preflight simulation, or the RPC call failed).
     Refused(RpcError),
-    /// Landed and failed.
-    Failed { signature: String, detail: String },
+    /// Landed and failed: the cluster charged its fee all the same. `charged` is its record
+    /// (fee, units, watched balances), `None` when the meta could not be read.
+    Failed {
+        signature: String,
+        detail: String,
+        charged: Option<SentTransaction>,
+    },
     /// Its blockhash expired before it landed: it never will, so a retry is safe.
     Expired { signature: String },
     /// Still pending when the polling cap ran out; it may still land.
@@ -44,13 +49,34 @@ impl fmt::Display for SendError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             SendError::Refused(error) => write!(formatter, "refused: {error}"),
-            SendError::Failed { signature, detail } => {
-                write!(formatter, "failed {signature}: {detail}")
+            SendError::Failed {
+                signature,
+                detail,
+                charged,
+            } => {
+                write!(formatter, "failed {signature}: {detail}")?;
+                match charged {
+                    Some(sent) => write!(formatter, " ({} lamports charged)", sent.fee),
+                    None => write!(formatter, " (its fee could not be read)"),
+                }
             }
             SendError::Expired { signature } => {
                 write!(formatter, "expired before landing {signature}")
             }
             SendError::Unconfirmed { signature } => write!(formatter, "unconfirmed {signature}"),
+        }
+    }
+}
+
+impl SendError {
+    /// What a transaction that landed and failed was charged; `None` for every other error,
+    /// where nothing landed or nothing is known to have landed.
+    ///
+    /// Example: `error.charged().map_or(0, |sent| sent.fee)`.
+    pub fn charged(self) -> Option<SentTransaction> {
+        match self {
+            SendError::Failed { charged, .. } => charged,
+            _ => None,
         }
     }
 }
@@ -88,13 +114,39 @@ impl<'a> TransactionSender<'a> {
             .rpc
             .send_transaction(&transaction)
             .map_err(SendError::Refused)?;
-        self.await_finalized(&signature, blockhash.last_valid_block_height)?;
-        let meta = self.meta(&signature)?;
+        let landing = self.await_finalized(&signature, blockhash.last_valid_block_height);
+        self.measured_landing(landing, &signature, watched)
+    }
+
+    /// The record of a finalized transaction, or the failure of one that landed and failed
+    /// with the record of what it was charged.
+    fn measured_landing(
+        &self,
+        landing: Result<(), SendError>,
+        signature: &str,
+        watched: &[Pubkey],
+    ) -> Result<SentTransaction, SendError> {
+        match landing {
+            Err(SendError::Failed {
+                signature, detail, ..
+            }) => Err(SendError::Failed {
+                charged: self.measured(&signature, watched).ok(),
+                signature,
+                detail,
+            }),
+            landing => landing.and_then(|()| self.measured(signature, watched)),
+        }
+    }
+
+    /// The cluster's record of a landed transaction, succeeded or failed: its fee, units
+    /// and the balance change of each watched account.
+    fn measured(&self, signature: &str, watched: &[Pubkey]) -> Result<SentTransaction, SendError> {
+        let meta = self.meta(signature)?;
         Ok(SentTransaction {
             compute_units: meta.compute_units,
             fee: meta.fee,
             balance_deltas: balance_deltas(&meta, watched),
-            signature,
+            signature: signature.to_string(),
         })
     }
 
@@ -140,7 +192,12 @@ impl<'a> TransactionSender<'a> {
             Ok(SignatureState::Finalized) => Some(Ok(())),
             Ok(SignatureState::Failed(detail)) => {
                 let signature = signature.to_string();
-                Some(Err(SendError::Failed { signature, detail }))
+                let charged = None;
+                Some(Err(SendError::Failed {
+                    signature,
+                    detail,
+                    charged,
+                }))
             }
             _ => None,
         }
@@ -219,6 +276,24 @@ mod tests {
     }
 
     #[test]
+    fn a_transaction_that_landed_and_failed_reports_what_it_was_charged() {
+        let (rpc, payer) = (FakeSolanaRpc::default(), Keypair::new());
+        rpc.set_fee_payer_cost(5_100);
+        rpc.fail_next_landing("custom program error: 0x1772");
+        let sender = TransactionSender::new(&rpc, &NoWait, &payer);
+        let error = sender
+            .send(&[memo_like(&payer.pubkey())], &[], &[payer.pubkey()])
+            .unwrap_err();
+        assert!(error.to_string().contains("0x1772"), "{error}");
+        assert!(
+            error.to_string().contains("5100 lamports charged"),
+            "{error}"
+        );
+        let charged = error.charged().expect("a landed failure was charged");
+        assert_eq!((charged.fee, charged.balance_deltas), (5_100, vec![-5_100]));
+    }
+
+    #[test]
     fn a_transaction_whose_blockhash_expired_is_reported_as_safe_to_retry() {
         let (rpc, payer) = (FakeSolanaRpc::default(), Keypair::new());
         rpc.drop_sends_at_height(crate::chain::fakes::FAKE_LAST_VALID_BLOCK_HEIGHT + 1);
@@ -227,6 +302,7 @@ mod tests {
             .send(&[memo_like(&payer.pubkey())], &[], &[])
             .unwrap_err();
         assert!(matches!(error, SendError::Expired { .. }), "{error}");
+        assert_eq!(error.charged(), None, "it never landed");
     }
 
     #[test]

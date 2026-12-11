@@ -141,13 +141,32 @@ fn stale_accounts_get_one_publication_with_its_cost_recorded() {
 }
 
 #[test]
-fn a_publication_without_strangers_names_no_foreign_account() {
+fn a_publication_without_strangers_or_failures_names_neither() {
     let publisher = Keypair::new();
     let rpc = cluster(SAVED - 600, &publisher, 1_000_000_000);
     let line = one_tick(&rpc, &publisher, &args(10_000_000), None)
         .0
         .unwrap();
     assert_eq!(line["foreign_vaa_accounts"], json!([]));
+    assert_eq!(line["failed_transaction"], Value::Null);
+}
+
+#[test]
+fn the_fee_of_a_transaction_that_landed_and_failed_is_recorded() {
+    let publisher = Keypair::new();
+    let rpc = cluster(SAVED - 600, &publisher, 1_000_000_000);
+    rpc.fail_next_landing("custom program error: 0x1772");
+    let (line, spent) = one_tick(&rpc, &publisher, &args(10_000_000), None);
+    let line = line.unwrap();
+    assert_eq!(line["event"], "failed", "{line}");
+    assert!(line["error"].as_str().unwrap().contains("0x1772"), "{line}");
+    assert_eq!(line["failed_transaction"]["fee"], 5_000);
+    assert_eq!(line["transactions"], json!([]));
+    assert_eq!(
+        (line["fee_lamports"].as_u64(), spent),
+        (Some(5_000), 5_000),
+        "the ceiling counts it"
+    );
 }
 
 #[test]

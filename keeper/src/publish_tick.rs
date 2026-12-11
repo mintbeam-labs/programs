@@ -177,6 +177,7 @@ fn publication_line(
     let transactions: Vec<Value> = outcome.landed.iter().map(transaction_json).collect();
     json!({"event": event, "unix_ms": deps.wall.unix_ms(), "posts": posts_json(groups),
         "transactions": transactions, "fee_lamports": outcome.fees(),
+        "failed_transaction": outcome.failed.as_ref().map(transaction_json),
         "foreign_vaa_accounts": foreign_json(&outcome.foreign_vaa_accounts),
         "rent_moved_lamports": i64::try_from(outcome.rent_moved()).unwrap_or(i64::MAX),
         "priority_fee_micro_lamports": args.priority_fee_micro_lamports,

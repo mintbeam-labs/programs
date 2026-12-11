@@ -12,7 +12,7 @@ use solana_keypair::Keypair;
 use solana_signer::Signer;
 
 use crate::chain::priced_sender::{
-    budget_instructions, send_priced, PricedTransaction, MAX_COMPUTE_UNITS,
+    budget_instructions, send_priced, PricedFailure, PricedTransaction, MAX_COMPUTE_UNITS,
 };
 use crate::chain::sender::TransactionSender;
 use crate::chain::SolanaRpc;
@@ -49,6 +49,9 @@ pub struct PublishContext<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishOutcome {
     pub landed: Vec<PricedTransaction>,
+    /// The transaction that landed and failed, ending the publication: charged its fee
+    /// all the same, so it counts in [`PublishOutcome::fees`].
+    pub failed: Option<PricedTransaction>,
     /// Accounts of another program at the publisher's VAA addresses, as (address, owner):
     /// none can exist without the publisher's signature, so each is reported, and the
     /// publication goes to the other address.
@@ -57,12 +60,20 @@ pub struct PublishOutcome {
 }
 
 impl PublishOutcome {
-    /// Fees of the landed transactions (signatures and priority): what the publisher spends,
-    /// and what the daily cap counts.
+    /// Every transaction the cluster charged: the landed ones, then the one that landed and
+    /// failed, if any.
+    ///
+    /// Example: `outcome.charged().count() >= outcome.landed.len()`.
+    pub fn charged(&self) -> impl Iterator<Item = &PricedTransaction> {
+        self.landed.iter().chain(&self.failed)
+    }
+
+    /// Fees of every charged transaction (signatures and priority), a failed one included:
+    /// what the publisher spends, and what the daily cap counts.
     ///
     /// Example: `ledger.record(now_ms, outcome.fees())?`.
     pub fn fees(&self) -> u64 {
-        self.landed.iter().map(|tx| tx.sent.fee).sum()
+        self.charged().map(|tx| tx.sent.fee).sum()
     }
 
     /// Lamports the publisher's balance moved besides the fees: rent locked in an encoded VAA
@@ -72,11 +83,7 @@ impl PublishOutcome {
     ///
     /// Example: `outcome.rent_moved() == 0` once publications alternate.
     pub fn rent_moved(&self) -> i128 {
-        let lost: i128 = self
-            .landed
-            .iter()
-            .map(|tx| -tx.sent.balance_deltas[0])
-            .sum();
+        let lost: i128 = self.charged().map(|tx| -tx.sent.balance_deltas[0]).sum();
         lost - i128::from(self.fees())
     }
 }
@@ -87,8 +94,9 @@ impl PublishOutcome {
 pub fn publish_groups(ctx: &PublishContext, groups: &[VaaGroup]) -> PublishOutcome {
     let mut outcome = PublishOutcome::default();
     for group in groups {
-        if let Err(error) = publish_group(ctx, group, &mut outcome) {
-            outcome.error = Some(error);
+        if let Err(failure) = publish_group(ctx, group, &mut outcome) {
+            outcome.error = Some(failure.detail);
+            outcome.failed = failure.charged;
             break;
         }
     }
@@ -99,7 +107,7 @@ fn publish_group(
     ctx: &PublishContext,
     group: &VaaGroup,
     outcome: &mut PublishOutcome,
-) -> Result<(), String> {
+) -> Result<(), PricedFailure> {
     let accounts = next_vaa_accounts(ctx, outcome)?;
     let rent = ctx
         .rpc
@@ -116,7 +124,7 @@ fn publish_group(
 fn next_vaa_accounts(
     ctx: &PublishContext,
     outcome: &mut PublishOutcome,
-) -> Result<VaaAccounts, String> {
+) -> Result<VaaAccounts, PricedFailure> {
     let payer = ctx.publisher.pubkey();
     let addresses = publication_vaa_addresses(&payer);
     let slots = vaa_slots(ctx.rpc, &addresses)?;
@@ -188,7 +196,7 @@ fn send(
     ctx: &PublishContext,
     instructions: &[Instruction],
     extra: &[&Keypair],
-) -> Result<PricedTransaction, String> {
+) -> Result<PricedTransaction, PricedFailure> {
     let watched = [ctx.publisher.pubkey()];
     send_priced(
         ctx.sender,
