@@ -102,6 +102,11 @@ class ClockAndReadTests(unittest.TestCase):
                             PYTH: account(RECEIVER, fake_accounts.price_update_bytes(13_312_345_678, publish_time)),
                             FEED: account(PROGRAMDATA, fake_accounts.feed_config_bytes(60))})
 
+    def test_a_price_age_is_counted_at_the_forks_clock(self) -> None:
+        self.assertEqual(fork_rehearsal.price_age(self.fork_with(NOW - 52), FORK, PYTH), 52)
+        printed = fork_rehearsal.run(["price-age", FORK, PYTH], self.fork_with(NOW - 7))
+        self.assertEqual(printed, "7")
+
     def output(self, read_price: dict | None, refusal: str | None = None) -> dict:
         read = {"symbol": "SOL/USD", "feed": FEED, "price_account": PYTH, "price": read_price, "refusal": refusal}
         return {"plan": {"pyth": []}, "reads": [read]}

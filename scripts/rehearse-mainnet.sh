@@ -56,6 +56,9 @@ readonly SAVED_PUBLISH_TIME=1796591400
 readonly PUBLISH_CEILING=1000000
 # Shard-zero Pyth push accounts of BTC/USD, SOL/USD and ETH/USD.
 readonly PYTH_MAJORS="4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo 7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE 42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
+readonly SOL_PUSH_ACCOUNT="7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE"
+# The most a SOL/USD copy may have aged before a read through it: the feeds allow 60 s.
+readonly FRESH_SOL_SECS=30
 # The visitor's pool: Lucy's canonical PumpSwap pool, its mints and vaults (tests/fixtures/dex).
 readonly LUCY_MINT="J3YGucjN813yWeCER9FNKZhy8yLstFhitMn8CbAgpump"
 readonly LUCY_POOL="9oWeideRd9yfyCfXQ5pcS6JSiMFoz9DwncLGC475ESEV"
@@ -225,6 +228,24 @@ refresh_prices() {
     echo "prices:   Pyth accounts of BTC/USD, SOL/USD, ETH/USD copied from mainnet; fork clock at now"
 }
 
+# SOL/USD copied from mainnet no more than FRESH_SOL_SECS after its sponsor wrote it, which
+# it does about every 55 s: a copy taken late in that cycle passes the feeds' 60 s limit
+# while a transaction lands on the fork (about 8 s each). At most 12 reads of one account.
+fresh_sol() {
+    local attempt age
+    for attempt in $(seq 1 12); do
+        seed "$SOL_PUSH_ACCOUNT" >/dev/null
+        python3 "$ROOT/scripts/fork_rehearsal.py" sync-clock "$FORK" >/dev/null
+        age=$(python3 "$ROOT/scripts/fork_rehearsal.py" price-age "$FORK" "$SOL_PUSH_ACCOUNT")
+        if [ "$age" -le "$FRESH_SOL_SECS" ]; then
+            echo "prices:   SOL/USD copied from mainnet $age s after its sponsor wrote it (try $attempt)"
+            return 0
+        fi
+        sleep 5
+    done
+    die "SOL/USD stayed older than $FRESH_SOL_SECS s on mainnet for a minute; rerun later"
+}
+
 lamports_of() {
     solana -u "$FORK" balance --lamports "$(address "$1")" | sed 's/ lamports$//'
 }
@@ -356,6 +377,7 @@ visitor_and_reruns() {
     step "register-dex by the visitor" "$SCRATCH/keeper-mainnet" register-dex "$LUCY_MINT" --url "$FORK" \
         --keypair "$(key visitor)" --symbol LUCY/USD --floor "$LUCY_FLOOR" --pool "pump-swap:$LUCY_POOL" \
         --deployments "$SCRATCH/mainnet.json" --rehearsal
+    fresh_sol
     step "read-dex" "$SCRATCH/keeper-mainnet" read-dex LUCY/USD --url "$FORK" --deployments "$SCRATCH/mainnet.json"
     step "second deploy (upgrade)" rehearsal_deploy --upgrade-authority "$(key upgrade-authority)" --max-spend-lamports "$DEPLOY_CEILING"
     refresh_prices

@@ -14,6 +14,7 @@ Usage: python3 scripts/fork_rehearsal.py stand-in-source <lib.rs> <stand-in id>
        python3 scripts/fork_rehearsal.py age-accounts <fork url> <publish time> <address>...
        python3 scripts/fork_rehearsal.py check-posted <fork url> <address>=<saved update.json>...
        python3 scripts/fork_rehearsal.py check-published <fork url> <publish-mainnet-prices output>
+       python3 scripts/fork_rehearsal.py price-age <fork url> <Pyth account>
 """
 
 import base64
@@ -158,6 +159,17 @@ def compare_reads(rpc: JsonRpc, fork: str, output: dict) -> list[str]:
     return [compared(read, raw, now) for read in reads]
 
 
+def price_age(rpc: JsonRpc, fork: str, address: str) -> int:
+    """Seconds between a Pyth account's publish time and the fork's clock, as Feeds counts.
+
+    Example: price_age(http_json_rpc, fork, sol_account) <= 30.
+    """
+    accounts = fetch_accounts(rpc, fork, [layouts.CLOCK, address])
+    raw = {key: base64.b64decode(account["data"][0]) for key, account in accounts.items()}
+    now = layouts.clock_unix_timestamp(raw[layouts.CLOCK])
+    return now - layouts.pyth_price(raw[address])["publish_time"]
+
+
 def compared(read: dict, raw: dict[str, bytes], now: int) -> str:
     """One major's read checked against its account at fork time `now`, as a printed line.
 
@@ -269,6 +281,8 @@ def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
         return "\n".join(json.dumps(line) for line in lines)
     if command == "check-posted" and len(rest) >= 2:
         return "\n".join(check_posted(rpc, rest[0], saved_expectations(rest[1:])))
+    if command == "price-age" and len(rest) == 2:
+        return str(price_age(rpc, rest[0], rest[1]))
     if command == "check-published" and len(rest) == 2:
         expected = published_expectations(pathlib.Path(rest[1]).read_text())
         return "\n".join(check_posted(rpc, rest[0], expected))
