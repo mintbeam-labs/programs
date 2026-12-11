@@ -16,11 +16,18 @@
 #     run --keypair /run/keeper/keeper.json \
 #     --deployments /opt/mintbeam/deployments/devnet.json --demand-url https://<site>/<path>
 #
+# The mainnet price publisher is the same image built with the keeper's `mainnet` feature
+# (`--build-arg KEEPER_FEATURES=mainnet`); without the argument the build is the devnet
+# keeper's, unchanged. See "Publish the majors' prices on mainnet" in the README.
+#
 # Base images are pinned by tag and digest. The Rust version must match
 # rust-toolchain.toml; scripts/test_container.py checks that.
 
 FROM --platform=linux/amd64 rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS build
 WORKDIR /src
+# Empty: the devnet keeper. `mainnet`: the build whose Feeds id is mainnet's, the only one
+# that runs `register-mainnet-majors` and `publish-mainnet-prices`.
+ARG KEEPER_FEATURES=""
 # Cargo loads every workspace member's manifest, so the program crates and the test
 # crates' manifests and sources come along; only the keeper is compiled.
 COPY Cargo.toml Cargo.lock ./
@@ -33,6 +40,7 @@ COPY keeper keeper
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     cargo build --locked --release -p mintbeam_keeper --bin mintbeam-keeper \
+        ${KEEPER_FEATURES:+--features "$KEEPER_FEATURES"} \
     && cp target/release/mintbeam-keeper /usr/local/bin/mintbeam-keeper
 
 # Distroless: glibc and libgcc, no shell, no package manager; user `nonroot` (65532).
