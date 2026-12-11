@@ -5,6 +5,7 @@ use crate::config::ASSETS;
 use crate::instructions::wormhole::seeded_encoded_vaa_address;
 use crate::publish_plan::{vaa_groups, DueMajor};
 use crate::signed_payload::split_signed_payload;
+use crate::vaa_rotation::PUBLICATION_VAA_SEEDS;
 
 /// One group: the saved BTC, SOL and ETH updates at 1796591400 share one signed root.
 fn saved_group() -> VaaGroup {
@@ -93,6 +94,24 @@ fn a_publication_verifies_once_posts_every_major_and_calls_only_the_allowed_prog
 /// The publisher's two encoded VAA addresses.
 fn vaa_addresses(publisher: &Keypair) -> [Pubkey; 2] {
     PUBLICATION_VAA_SEEDS.map(|seed| seeded_encoded_vaa_address(&publisher.pubkey(), seed))
+}
+
+/// What a plain System transfer of `lamports` leaves at an address nobody created.
+fn strangers_lamports(lamports: u64) -> ChainAccount {
+    ChainAccount {
+        lamports,
+        owner: anchor_lang::system_program::ID,
+        data: Vec::new(),
+    }
+}
+
+/// An account of `owner`'s at a VAA address, which only the publisher's signature could
+/// have put there.
+fn foreign_account(owner: Pubkey) -> ChainAccount {
+    ChainAccount {
+        owner,
+        ..strangers_lamports(890_880)
+    }
 }
 
 fn existing_vaa() -> ChainAccount {
@@ -205,4 +224,97 @@ fn an_instruction_for_another_program_is_refused() {
     let foreign = Instruction::new_with_bytes(mintbeam_feeds::ID, &[1], vec![]);
     let error = check_programs(&[transfer, foreign]).unwrap_err();
     assert!(error.contains(&mintbeam_feeds::ID.to_string()), "{error}");
+}
+
+/// Program ids of the first transaction's instructions, in order.
+fn first_programs(rpc: &FakeSolanaRpc) -> Vec<Pubkey> {
+    let first = &rpc.sent()[0];
+    let keys = &first.message.account_keys;
+    let program = |ix: &solana_message::compiled_instruction::CompiledInstruction| {
+        keys[usize::from(ix.program_id_index)]
+    };
+    first.message.instructions.iter().map(program).collect()
+}
+
+#[test]
+fn an_address_a_stranger_funded_is_taken_over_not_closed() {
+    let (rpc, publisher) = (fake_cluster(), Keypair::new());
+    let [a, b] = vaa_addresses(&publisher);
+    rpc.put(a, strangers_lamports(890_880));
+    let outcome = publish_with(&rpc, &publisher);
+    assert_eq!(outcome.error, None);
+    let sent = rpc.sent();
+    assert!(sent.iter().all(|tx| !closes(tx, &a)), "not a VAA");
+    let written = &sent[0].message.account_keys;
+    assert!(
+        written.contains(&a) && !written.contains(&b),
+        "where the lamports are"
+    );
+    let system = anchor_lang::system_program::ID;
+    assert_eq!(
+        first_programs(&rpc)[2..5],
+        [system, system, WORMHOLE_RECEIVER_ID],
+        "top-up, allocate_with_seed, then init"
+    );
+}
+
+#[test]
+fn another_programs_account_is_reported_and_the_other_address_used() {
+    let (rpc, publisher) = (fake_cluster(), Keypair::new());
+    let [a, b] = vaa_addresses(&publisher);
+    let owner = Pubkey::new_unique();
+    rpc.put(a, foreign_account(owner));
+    let outcome = publish_with(&rpc, &publisher);
+    assert_eq!(outcome.error, None);
+    assert_eq!(outcome.foreign_vaa_accounts, vec![(a, owner)]);
+    let sent = rpc.sent();
+    assert!(sent[0].message.account_keys.contains(&b));
+    assert!(sent.iter().all(|tx| !tx.message.account_keys.contains(&a)));
+}
+
+#[test]
+fn foreign_accounts_at_both_addresses_end_the_publication_with_nothing_sent() {
+    let (rpc, publisher) = (fake_cluster(), Keypair::new());
+    let owner = Pubkey::new_unique();
+    for address in vaa_addresses(&publisher) {
+        rpc.put(address, foreign_account(owner));
+    }
+    let outcome = publish_with(&rpc, &publisher);
+    assert!(outcome.error.as_ref().unwrap().contains(&owner.to_string()));
+    assert_eq!(outcome.foreign_vaa_accounts.len(), 2);
+    assert!(rpc.sent().is_empty());
+    assert!(
+        rpc.simulated().is_empty(),
+        "refused before any transaction is built"
+    );
+}
+
+/// Wire sizes of a publication's transactions with the largest budget the sender adds.
+fn wire_sizes(accounts: &VaaAccounts, group: &VaaGroup) -> Vec<usize> {
+    let budget = budget_instructions(MAX_COMPUTE_UNITS, u64::MAX);
+    let transactions = publication_transactions(accounts, group, 1_199_950).unwrap();
+    let size = |tx: &Vec<Instruction>| {
+        crate::pyth_posting::serialized_len(&[budget.as_slice(), tx].concat(), &accounts.payer)
+    };
+    transactions.iter().map(size).collect()
+}
+
+#[test]
+fn a_take_over_still_writes_and_verifies_the_whole_vaa_beside_the_previous_close() {
+    let payer = Keypair::new().pubkey();
+    let previous = Some(crate::vaa_rotation::publication_vaa_addresses(&payer)[0]);
+    let seed = PUBLICATION_VAA_SEEDS[1];
+    let created = VaaAccounts::seeded_after(payer, seed, 0, previous);
+    let taken = VaaAccounts::seeded_after(payer, seed, 890_880, previous);
+    let group = saved_group();
+    let (usual, take_over) = (wire_sizes(&created, &group), wire_sizes(&taken, &group));
+    println!("{{\"metric\":\"publication_wire_bytes\",\"created\":{usual:?},\"taken_over\":{take_over:?}}}");
+    assert_eq!(take_over.len(), usual.len(), "no transaction more");
+    assert_eq!(take_over[1..], usual[1..], "only the first one grows");
+    let first = &publication_transactions(&taken, &group, 1_199_950).unwrap()[0];
+    let verify = first.last().unwrap();
+    assert_eq!(
+        verify.data[..8],
+        crate::instructions::wormhole::VERIFY_ENCODED_VAA_V1
+    );
 }

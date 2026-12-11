@@ -4,6 +4,7 @@
 //! with an `event`; only the balance floor and a ledger that cannot be written stop the
 //! command, since without them spending would no longer be bounded.
 
+use anchor_lang::prelude::Pubkey;
 use serde_json::{json, Value};
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -172,14 +173,11 @@ fn publication_line(
     outcome: &PublishOutcome,
     balance_before: u64,
 ) -> Value {
-    let event = if outcome.error.is_none() {
-        "published"
-    } else {
-        "failed"
-    };
+    let event = outcome.error.as_ref().map_or("published", |_| "failed");
     let transactions: Vec<Value> = outcome.landed.iter().map(transaction_json).collect();
     json!({"event": event, "unix_ms": deps.wall.unix_ms(), "posts": posts_json(groups),
         "transactions": transactions, "fee_lamports": outcome.fees(),
+        "foreign_vaa_accounts": foreign_json(&outcome.foreign_vaa_accounts),
         "rent_moved_lamports": i64::try_from(outcome.rent_moved()).unwrap_or(i64::MAX),
         "priority_fee_micro_lamports": args.priority_fee_micro_lamports,
         "spent_24h_lamports": deps.ledger.spent_in_day(deps.wall.unix_ms()),
@@ -202,6 +200,12 @@ fn transaction_json(priced: &PricedTransaction) -> Value {
         "priority_lamports": priced.priority_lamports(), "compute_units": priced.sent.compute_units,
         "compute_unit_limit": priced.compute_unit_limit,
         "lamports": -priced.sent.balance_deltas[0]})
+}
+
+/// Another program's accounts at the publisher's VAA addresses, by address and owner.
+fn foreign_json(foreign: &[(Pubkey, Pubkey)]) -> Vec<Value> {
+    let entry = |(address, owner): &(Pubkey, Pubkey)| json!({"address": address.to_string(), "owner": owner.to_string()});
+    foreign.iter().map(entry).collect()
 }
 
 fn symbols(due: &[DueMajor]) -> Vec<&'static str> {

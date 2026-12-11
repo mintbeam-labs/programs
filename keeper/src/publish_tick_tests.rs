@@ -141,6 +141,39 @@ fn stale_accounts_get_one_publication_with_its_cost_recorded() {
 }
 
 #[test]
+fn a_publication_without_strangers_names_no_foreign_account() {
+    let publisher = Keypair::new();
+    let rpc = cluster(SAVED - 600, &publisher, 1_000_000_000);
+    let line = one_tick(&rpc, &publisher, &args(10_000_000), None)
+        .0
+        .unwrap();
+    assert_eq!(line["foreign_vaa_accounts"], json!([]));
+}
+
+#[test]
+fn another_programs_account_at_a_vaa_address_is_named_in_the_line() {
+    let publisher = Keypair::new();
+    let rpc = cluster(SAVED - 600, &publisher, 1_000_000_000);
+    let address = crate::vaa_rotation::publication_vaa_addresses(&publisher.pubkey())[0];
+    let owner = Pubkey::new_unique();
+    let foreign = ChainAccount {
+        lamports: 890_880,
+        owner,
+        data: vec![],
+    };
+    rpc.put(address, foreign);
+    let line = one_tick(&rpc, &publisher, &args(10_000_000), None)
+        .0
+        .unwrap();
+    assert_eq!(
+        line["event"], "published",
+        "the other address took the VAA: {line}"
+    );
+    let named = json!([{"address": address.to_string(), "owner": owner.to_string()}]);
+    assert_eq!(line["foreign_vaa_accounts"], named);
+}
+
+#[test]
 fn an_update_no_newer_than_the_accounts_is_not_posted() {
     let publisher = Keypair::new();
     let rpc = cluster(SAVED, &publisher, 1_000_000_000);

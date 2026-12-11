@@ -10,6 +10,7 @@ use anchor_lang::AnchorDeserialize;
 use mintbeam_feeds::ObservedPrice;
 use mintbeam_integration_tests::assertions::*;
 use mintbeam_integration_tests::env::{TestEnv, TxReport};
+use mintbeam_integration_tests::fake_dex_rpc::chain_account;
 use mintbeam_integration_tests::feeds_client::*;
 use mintbeam_integration_tests::fixtures::*;
 use mintbeam_integration_tests::pyth_receiver::install_pyth_receiver;
@@ -18,10 +19,9 @@ use mintbeam_integration_tests::signed_updates::*;
 use mintbeam_keeper::config::{Asset, ASSETS};
 use mintbeam_keeper::instructions::push_oracle::{price_feed_address, MAJORS_SHARD};
 use mintbeam_keeper::instructions::wormhole::encoded_vaa_space;
-use mintbeam_keeper::price_publisher::{
-    publication_transactions, publication_vaa_addresses, vaa_rotation,
-};
+use mintbeam_keeper::price_publisher::publication_transactions;
 use mintbeam_keeper::publish_plan::{vaa_groups, DueMajor, VaaGroup};
+use mintbeam_keeper::vaa_rotation::{publication_vaa_addresses, vaa_rotation, vaa_slot, VaaSlot};
 use mintbeam_keeper::{parse_hermes_response, split_signed_payload, SignedPayload};
 use pyth_solana_receiver_sdk::price_update::{PriceUpdateV2, VerificationLevel};
 use pyth_solana_receiver_sdk::PYTH_PUSH_ORACLE_ID;
@@ -93,14 +93,14 @@ fn publish(env: &mut TestEnv, groups: &[VaaGroup]) -> Vec<TxReport> {
     let mut reports = Vec::new();
     for group in groups {
         let payer = env.payer.pubkey();
-        let taken =
-            publication_vaa_addresses(&payer).map(|vaa| env.svm.get_account(&vaa).is_some());
+        let slots = publication_vaa_addresses(&payer)
+            .map(|vaa| vaa_slot(env.svm.get_account(&vaa).map(chain_account).as_ref()));
         assert_ne!(
-            taken,
-            [true, true],
+            slots,
+            [VaaSlot::Vaa, VaaSlot::Vaa],
             "a publication leaves one VAA, never two"
         );
-        let accounts = vaa_rotation(payer, taken);
+        let accounts = vaa_rotation(payer, slots).unwrap().accounts;
         let rent = env
             .svm
             .minimum_balance_for_rent_exemption(encoded_vaa_space(group.vaa.len()));

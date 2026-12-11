@@ -75,6 +75,31 @@ pub fn create_seeded_encoded_vaa_ix(
     )
 }
 
+/// Take over the encoded-VAA address of `payer` and `seed` where someone sent `held`
+/// lamports: a plain System transfer leaves a 0-byte System account there, which
+/// `create_account_with_seed` refuses as already in use. The payer tops it up to `rent`
+/// (only what `held` lacks) and `allocate_with_seed`, signed by the payer as the base,
+/// sizes it and assigns it to Wormhole's receiver in one step: Agave's system processor
+/// runs `allocate_and_assign` for it, so no `assign_with_seed` follows. Closing the VAA
+/// later returns the stranger's lamports to the payer with the rest.
+///
+/// Example: `take_seeded_encoded_vaa_ixs(&payer, "pyth-publish", 292, rent, 890_880).len() == 2`.
+pub fn take_seeded_encoded_vaa_ixs(
+    payer: &Pubkey,
+    seed: &str,
+    vaa_len: usize,
+    rent: u64,
+    held: u64,
+) -> Vec<Instruction> {
+    use solana_system_interface::instruction::{allocate_with_seed, transfer};
+    let address = seeded_encoded_vaa_address(payer, seed);
+    let missing = rent.saturating_sub(held);
+    let top_up = (missing > 0).then(|| transfer(payer, &address, missing));
+    let space = encoded_vaa_space(vaa_len) as u64;
+    let allocate = allocate_with_seed(&address, payer, seed, space, &WORMHOLE_RECEIVER_ID);
+    top_up.into_iter().chain([allocate]).collect()
+}
+
 /// Mark the new account as a draft VAA written by `write_authority`.
 ///
 /// Example: `init_encoded_vaa_ix(&payer, &draft.pubkey())`.
@@ -172,5 +197,36 @@ mod tests {
         assert_eq!(ix.accounts[1].pubkey, created);
         assert!(ix.accounts[1].is_writable);
         assert_ne!(created, seeded_encoded_vaa_address(&payer, "other"));
+    }
+
+    #[test]
+    fn a_funded_address_is_topped_up_to_the_rent_then_allocated_to_wormhole() {
+        let payer = Pubkey::new_unique();
+        let address = seeded_encoded_vaa_address(&payer, "pyth-publish");
+        let ixs = take_seeded_encoded_vaa_ixs(&payer, "pyth-publish", 292, 1_199_950, 890_880);
+        let top_up = solana_system_interface::instruction::transfer(&payer, &address, 309_070);
+        assert_eq!(ixs[0], top_up, "only the missing rent");
+        let allocate = solana_system_interface::instruction::allocate_with_seed(
+            &address,
+            &payer,
+            "pyth-publish",
+            338,
+            &WORMHOLE_RECEIVER_ID,
+        );
+        assert_eq!(ixs[1..], [allocate]);
+    }
+
+    #[test]
+    fn an_address_holding_the_rent_or_more_is_only_allocated() {
+        let payer = Pubkey::new_unique();
+        let ixs = take_seeded_encoded_vaa_ixs(&payer, "pyth-publish", 292, 1_199_950, 5_000_000);
+        assert_eq!(ixs.len(), 1);
+        let signers: Vec<Pubkey> = ixs[0]
+            .accounts
+            .iter()
+            .filter(|m| m.is_signer)
+            .map(|m| m.pubkey)
+            .collect();
+        assert_eq!(signers, [payer], "the payer signs as the base");
     }
 }

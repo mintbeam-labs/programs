@@ -1,5 +1,5 @@
 //! One publication of `publish-mainnet-prices`: per VAA group, the encoded VAA key derived
-//! from the publisher (a leftover from an interrupted run is closed first), the
+//! from the publisher (`vaa_rotation`: a leftover from an interrupted run is closed first), the
 //! transactions of [`vaa_postings`] with one push oracle `update_price_feed` per major,
 //! each checked to call only the four programs a Pyth posting needs, sent with a measured
 //! priority fee. What it cost is the publisher's balance change over the landed ones.
@@ -18,11 +18,12 @@ use crate::chain::sender::TransactionSender;
 use crate::chain::SolanaRpc;
 use crate::instructions::push_oracle::{update_price_feed_ix, MAJORS_SHARD};
 use crate::instructions::pyth_receiver::WORMHOLE_RECEIVER_ID;
-use crate::instructions::wormhole::{
-    close_encoded_vaa_ix, encoded_vaa_space, seeded_encoded_vaa_address,
-};
+use crate::instructions::wormhole::{close_encoded_vaa_ix, encoded_vaa_space};
 use crate::publish_plan::VaaGroup;
 use crate::pyth_posting::{vaa_postings, VaaAccounts};
+use crate::vaa_rotation::{
+    foreign_vaa_accounts, publication_vaa_addresses, vaa_rotation, vaa_slot, VaaSlot,
+};
 
 /// The compute budget program, which every priced transaction calls first.
 pub const COMPUTE_BUDGET_ID: Pubkey = pubkey!("ComputeBudget111111111111111111111111111111");
@@ -48,6 +49,10 @@ pub struct PublishContext<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PublishOutcome {
     pub landed: Vec<PricedTransaction>,
+    /// Accounts of another program at the publisher's VAA addresses, as (address, owner):
+    /// none can exist without the publisher's signature, so each is reported, and the
+    /// publication goes to the other address.
+    pub foreign_vaa_accounts: Vec<(Pubkey, Pubkey)>,
     pub error: Option<String>,
 }
 
@@ -62,6 +67,8 @@ impl PublishOutcome {
 
     /// Lamports the publisher's balance moved besides the fees: rent locked in an encoded VAA
     /// (positive, the first publication) or returned from one (negative, the last close).
+    /// Negative too when a VAA taken over from a stranger's lamports is closed: the close
+    /// returns more than the publisher put in.
     ///
     /// Example: `outcome.rent_moved() == 0` once publications alternate.
     pub fn rent_moved(&self) -> i128 {
@@ -74,20 +81,13 @@ impl PublishOutcome {
     }
 }
 
-/// The two seeds publications alternate between (`create_account_with_seed` from the
-/// publisher's key). Each publication creates its VAA at one and, in the same first
-/// transaction, closes the previous one at the other: one VAA's rent (1,199,950 lamports
-/// on mainnet for a 292-byte VAA) stays locked between publications, refundable, and no close needs a
-/// transaction of its own.
-pub const PUBLICATION_VAA_SEEDS: [&str; 2] = ["mintbeam-publish-vaa-a", "mintbeam-publish-vaa-b"];
-
 /// Post every group, in order; the first failure ends the publication.
 ///
 /// Example: `let outcome = publish_groups(&ctx, &vaa_groups(&payloads, &due)?);`
 pub fn publish_groups(ctx: &PublishContext, groups: &[VaaGroup]) -> PublishOutcome {
     let mut outcome = PublishOutcome::default();
     for group in groups {
-        if let Err(error) = publish_group(ctx, group, &mut outcome.landed) {
+        if let Err(error) = publish_group(ctx, group, &mut outcome) {
             outcome.error = Some(error);
             break;
         }
@@ -98,53 +98,51 @@ pub fn publish_groups(ctx: &PublishContext, groups: &[VaaGroup]) -> PublishOutco
 fn publish_group(
     ctx: &PublishContext,
     group: &VaaGroup,
-    landed: &mut Vec<PricedTransaction>,
+    outcome: &mut PublishOutcome,
 ) -> Result<(), String> {
-    let accounts = next_vaa_accounts(ctx, landed)?;
+    let accounts = next_vaa_accounts(ctx, outcome)?;
     let rent = ctx
         .rpc
         .rent_minimum(encoded_vaa_space(group.vaa.len()))
         .map_err(|e| e.to_string())?;
     for instructions in publication_transactions(&accounts, group, rent)? {
-        landed.push(send(ctx, &instructions, &[])?);
+        outcome.landed.push(send(ctx, &instructions, &[])?);
     }
     Ok(())
 }
 
-/// The publisher's two encoded VAA addresses, in seed order.
-///
-/// Example: `publication_vaa_addresses(&publisher.pubkey())[0]`.
-pub fn publication_vaa_addresses(payer: &Pubkey) -> [Pubkey; 2] {
-    PUBLICATION_VAA_SEEDS.map(|seed| seeded_encoded_vaa_address(payer, seed))
-}
-
-/// The next posting's VAA accounts, given which of the two addresses hold a VAA now: the
-/// VAA goes to a free one and closes the other. The caller closes the second first when
-/// both exist (an interrupted publication).
-///
-/// Example: `vaa_rotation(payer, [true, false]).encoded_vaa == publication_vaa_addresses(&payer)[1]`.
-pub fn vaa_rotation(payer: Pubkey, exists: [bool; 2]) -> VaaAccounts {
-    let [seed_a, seed_b] = PUBLICATION_VAA_SEEDS;
-    let [a, b] = publication_vaa_addresses(&payer);
-    match exists[0] {
-        true => VaaAccounts::seeded_after(payer, seed_b, Some(a)),
-        false => VaaAccounts::seeded_after(payer, seed_a, exists[1].then_some(b)),
-    }
-}
-
-/// Reads which VAA addresses are taken, closing the second on its own if both are.
+/// Reads what sits at the two VAA addresses (by owner, not mere existence), notes another
+/// program's accounts there, and closes a VAA on its own when no usable address is free.
 fn next_vaa_accounts(
     ctx: &PublishContext,
-    landed: &mut Vec<PricedTransaction>,
+    outcome: &mut PublishOutcome,
 ) -> Result<VaaAccounts, String> {
     let payer = ctx.publisher.pubkey();
-    let [a, b] = publication_vaa_addresses(&payer);
-    let found = ctx.rpc.accounts(&[a, b]).map_err(|e| e.to_string())?;
-    let exists = [found[0].is_some(), found[1].is_some()];
-    if exists == [true, true] {
-        landed.push(send(ctx, &[close_encoded_vaa_ix(&payer, &b)], &[])?);
+    let addresses = publication_vaa_addresses(&payer);
+    let slots = vaa_slots(ctx.rpc, &addresses)?;
+    for foreign in foreign_vaa_accounts(&addresses, &slots) {
+        if !outcome.foreign_vaa_accounts.contains(&foreign) {
+            outcome.foreign_vaa_accounts.push(foreign);
+        }
     }
-    Ok(vaa_rotation(payer, [exists[0], false]))
+    let rotation = vaa_rotation(payer, slots)?;
+    if let Some(vaa) = rotation.lone_close {
+        outcome
+            .landed
+            .push(send(ctx, &[close_encoded_vaa_ix(&payer, &vaa)], &[])?);
+    }
+    Ok(rotation.accounts)
+}
+
+fn vaa_slots(rpc: &dyn SolanaRpc, addresses: &[Pubkey; 2]) -> Result<[VaaSlot; 2], String> {
+    let found = rpc.accounts(addresses).map_err(|e| e.to_string())?;
+    if found.len() != 2 {
+        return Err(format!(
+            "{} accounts for the two VAA addresses, expected 2",
+            found.len()
+        ));
+    }
+    Ok([0, 1].map(|i| vaa_slot(found[i].as_ref())))
 }
 
 /// The transactions of one group (without the compute budget the sender adds), refused if
