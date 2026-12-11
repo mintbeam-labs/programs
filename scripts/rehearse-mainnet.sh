@@ -32,9 +32,12 @@
 #      ceiling below one publication (nothing sent), then two publications of the saved
 #      signed updates (tests/fixtures/pyth) served by scripts/fake_hermes.py, the BTC/USD
 #      and ETH/USD accounts first aged to before them (the fork's clock cannot go back),
-#      each account checked to hold exactly the posted message, then setup again with each
-#      read compared as in 5. Without the Hermes key nothing else runs; with PYTH_API_KEY in
-#      the environment, one more publication from Pyth's Hermes, read back fresh;
+#      each account checked to hold exactly the posted message; then the visitor sends
+#      lamports to both of the hot key's encoded VAA addresses, as anybody can, and a third
+#      publication must still land, taking both over (its rent move is minus what was sent);
+#      then setup again with each read compared as in 5. Without the Hermes key nothing else
+#      runs; with PYTH_API_KEY in the environment, one more publication from Pyth's Hermes,
+#      read back fresh;
 #   9. the fork's mainnet.json and the cost table. The fork is stopped on exit.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,6 +57,9 @@ readonly ETH_PUSH_ACCOUNT="42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
 # The saved signed updates' publish time, and the daily ceiling of the rehearsal publisher.
 readonly SAVED_PUBLISH_TIME=1796591400
 readonly PUBLISH_CEILING=1000000
+# What the visitor sends to each of the hot key's VAA addresses: 0.001 SOL, above an empty
+# account's rent-exempt minimum (329,600 lamports at mainnet's rent, which the fork copies).
+readonly STRANGER_LAMPORTS=1000000
 # Shard-zero Pyth push accounts of BTC/USD, SOL/USD and ETH/USD.
 readonly PYTH_MAJORS="4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo 7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE 42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
 readonly SOL_PUSH_ACCOUNT="7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE"
@@ -411,6 +417,28 @@ publish_saved() {
     python3 "$ROOT/scripts/fork_rehearsal.py" check-published "$FORK" "$SCRATCH/logs/$STEP.out" >/dev/null
 }
 
+# The visitor sends lamports to both VAA addresses the last publication printed (`vaas:`),
+# with a CLI config that does not exist, so no personal default is read.
+fund_vaa_addresses() {
+    local addresses
+    addresses="$(sed -n 's/^vaas: *\([^ ]*\) \([^ ]*\) .*/\1 \2/p' "$SCRATCH/logs/$STEP.err")"
+    [ -n "$addresses" ] || die "step $STEP printed no vaas: line"
+    # shellcheck disable=SC2086  # two addresses
+    step "the visitor funds both of the hot key's VAA addresses" visitor_transfers $addresses
+}
+
+visitor_transfers() {
+    local address
+    for address in "$@"; do
+        solana -C "$SCRATCH/no-cli-config.yml" -u "$FORK" transfer --keypair "$(key visitor)" \
+            --allow-unfunded-recipient "$address" "$(lamports_in_sol "$STRANGER_LAMPORTS")"
+    done
+}
+
+lamports_in_sol() {
+    python3 -c 'import sys; print(f"{int(sys.argv[1]) / 1e9:.9f}")' "$1"
+}
+
 # Pyth's Hermes needs the key; without it this says so and moves on.
 publish_live() {
     if [ -z "${PYTH_API_KEY:-}" ]; then
@@ -434,6 +462,10 @@ publish_prices() {
     publisher_refusals
     publish_saved "publish-mainnet-prices, saved updates (first: an encoded VAA's rent is locked)"
     publish_saved "publish-mainnet-prices, saved updates (second: the VAA rotates, fees only)"
+    fund_vaa_addresses
+    publish_saved "publish-mainnet-prices, saved updates (third: both funded VAA addresses taken over)"
+    grep -q "\"rent_moved_lamports\":-$((2 * STRANGER_LAMPORTS))," "$SCRATCH/logs/$STEP.out" ||
+        die "step $STEP did not return the visitor's $((2 * STRANGER_LAMPORTS)) lamports"
     step "register-mainnet-majors after publishing" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
     python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$FORK" "$SCRATCH/logs/$STEP.out"
     publish_live
