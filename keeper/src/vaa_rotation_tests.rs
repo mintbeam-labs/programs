@@ -62,38 +62,31 @@ fn the_rotation_without_strangers_is_unchanged() {
     );
 }
 
-#[test]
-fn a_funded_address_is_taken_over_and_never_closed() {
-    let funded = |i: usize| VaaCreation::FundedSeed {
-        seed: PUBLICATION_VAA_SEEDS[i],
+/// The take-over at seed `i` of an address holding `FUNDED`'s lamports.
+fn funded(i: usize) -> VaaCreation {
+    let seed = PUBLICATION_VAA_SEEDS[i];
+    VaaCreation::FundedSeed {
+        seed,
         held: 890_880,
-    };
-    use VaaSlot::{Free, Vaa};
-    assert_eq!(
-        rotated([FUNDED, Free]),
-        (0, funded(0), None, None),
-        "A only"
-    );
-    assert_eq!(
-        rotated([FUNDED, FUNDED]),
-        (0, funded(0), None, None),
-        "both"
-    );
-    assert_eq!(
-        rotated([Free, FUNDED]),
-        (
-            0,
-            VaaCreation::PayerSeed(PUBLICATION_VAA_SEEDS[0]),
-            None,
-            None
-        )
-    );
-    assert_eq!(
-        rotated([Vaa, FUNDED]),
-        (1, funded(1), Some(0), None),
-        "B only, when the rotation reaches it"
-    );
-    assert_eq!(rotated([FUNDED, Vaa]), (0, funded(0), Some(1), None));
+    }
+}
+
+#[test]
+fn a_funded_address_is_taken_over_where_the_vaa_goes_and_never_closed() {
+    use VaaSlot::Free;
+    let only_a = rotated([FUNDED, Free]);
+    assert_eq!(only_a, (0, funded(0), None, None));
+    assert_eq!(rotated([FUNDED, FUNDED]), only_a, "both: A first");
+    let seed_a = VaaCreation::PayerSeed(PUBLICATION_VAA_SEEDS[0]);
+    assert_eq!(rotated([Free, FUNDED]), (0, seed_a, None, None), "B waits");
+}
+
+#[test]
+fn a_funded_address_is_taken_over_when_the_rotation_reaches_it() {
+    let only_b = rotated([VaaSlot::Vaa, FUNDED]);
+    assert_eq!(only_b, (1, funded(1), Some(0), None));
+    let a_after_b = rotated([FUNDED, VaaSlot::Vaa]);
+    assert_eq!(a_after_b, (0, funded(0), Some(1), None));
 }
 
 #[test]
