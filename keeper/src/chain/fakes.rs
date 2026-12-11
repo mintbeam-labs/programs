@@ -240,23 +240,11 @@ impl Waiter for NoWait {
 /// Example: `rpc.put(account, fixture_price_update(btc, 9_700_000_000_000, now - 5));`
 pub fn fixture_price_update(feed_id: [u8; 32], price: i64, publish_time: i64) -> ChainAccount {
     use anchor_lang::AccountSerialize;
-    use pyth_solana_receiver_sdk::price_update::{
-        PriceFeedMessage, PriceUpdateV2, VerificationLevel,
-    };
-    let price_message = PriceFeedMessage {
-        feed_id,
-        price,
-        conf: price.unsigned_abs() / 10_000,
-        exponent: -8,
-        publish_time,
-        prev_publish_time: publish_time - 1,
-        ema_price: price,
-        ema_conf: price.unsigned_abs() / 10_000,
-    };
+    use pyth_solana_receiver_sdk::price_update::{PriceUpdateV2, VerificationLevel};
     let update = PriceUpdateV2 {
         write_authority: Pubkey::new_unique(),
         verification_level: VerificationLevel::Full,
-        price_message,
+        price_message: fixture_price_message(feed_id, price, publish_time),
         posted_slot: 1,
     };
     let mut data = Vec::new();
@@ -267,5 +255,23 @@ pub fn fixture_price_update(feed_id: [u8; 32], price: i64, publish_time: i64) ->
         lamports: 1_000_000,
         owner: pyth_solana_receiver_sdk::ID,
         data,
+    }
+}
+
+/// The message of [`fixture_price_update`]: confidence 1/10,000 of the price, EMA equal.
+fn fixture_price_message(
+    feed_id: [u8; 32],
+    price: i64,
+    publish_time: i64,
+) -> pyth_solana_receiver_sdk::price_update::PriceFeedMessage {
+    pyth_solana_receiver_sdk::price_update::PriceFeedMessage {
+        feed_id,
+        price,
+        conf: price.unsigned_abs() / 10_000,
+        exponent: -8,
+        publish_time,
+        prev_publish_time: publish_time - 1,
+        ema_price: price,
+        ema_conf: price.unsigned_abs() / 10_000,
     }
 }

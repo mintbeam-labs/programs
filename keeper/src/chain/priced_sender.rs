@@ -75,26 +75,29 @@ pub fn send_priced(
     watched: &[Pubkey],
     micro_lamports_per_unit: u64,
 ) -> Result<PricedTransaction, String> {
-    let probe = [
-        budget_instructions(MAX_COMPUTE_UNITS, micro_lamports_per_unit),
-        instructions.to_vec(),
-    ]
-    .concat();
+    let probe = with_budget(MAX_COMPUTE_UNITS, micro_lamports_per_unit, instructions);
     let units = simulated_units(rpc, &probe, &sender.payer())?;
     let compute_unit_limit = unit_limit_for(units);
-    let budget = budget_instructions(compute_unit_limit, micro_lamports_per_unit);
+    let budgeted = with_budget(compute_unit_limit, micro_lamports_per_unit, instructions);
     let sent = sender
-        .send(
-            &[budget, instructions.to_vec()].concat(),
-            extra_signers,
-            watched,
-        )
+        .send(&budgeted, extra_signers, watched)
         .map_err(|e| e.to_string())?;
     Ok(PricedTransaction {
         sent,
         compute_unit_limit,
         micro_lamports_per_unit,
     })
+}
+
+/// `instructions` behind the two compute budget instructions.
+fn with_budget(
+    limit: u32,
+    micro_lamports_per_unit: u64,
+    instructions: &[Instruction],
+) -> Vec<Instruction> {
+    let mut budgeted = budget_instructions(limit, micro_lamports_per_unit);
+    budgeted.extend_from_slice(instructions);
+    budgeted
 }
 
 /// Units the transaction uses on the cluster's state now; a failing simulation is an error

@@ -81,12 +81,7 @@ pub fn parse_publish_args(
 
 fn publish_args(rest: &[String], env_url: Option<String>) -> Result<PublishArgs, String> {
     let switch = |name: &str| rest.iter().any(|flag| flag == name);
-    let plain: Vec<String> = rest
-        .iter()
-        .filter(|flag| !SWITCHES.contains(&flag.as_str()))
-        .cloned()
-        .collect();
-    let values = flag_values(&plain, &VALUE_FLAGS, PUBLISH_USAGE)?;
+    let values = flag_values(&without_switches(rest), &VALUE_FLAGS, PUBLISH_USAGE)?;
     let rehearsal = switch("--rehearsal");
     Ok(PublishArgs {
         url: rpc_url(&values, env_url)?,
@@ -94,26 +89,46 @@ fn publish_args(rest: &[String], env_url: Option<String>) -> Result<PublishArgs,
         max_spend_lamports_per_day: number(&values, "--max-spend-lamports-per-day", None)?,
         spend_ledger: spend_ledger(&values, rehearsal)?,
         every_secs: every_secs(&values)?,
-        balance_floor_lamports: number(
-            &values,
-            "--balance-floor-lamports",
-            Some(DEFAULT_BALANCE_FLOOR_LAMPORTS),
-        )?,
-        priority_fee_micro_lamports: number(
-            &values,
-            "--priority-fee-micro-lamports",
-            Some(DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS),
-        )?,
+        balance_floor_lamports: balance_floor(&values)?,
+        priority_fee_micro_lamports: priority_fee_flag(&values)?,
         demand_url: values.get("--demand-url").cloned(),
-        deployments: PathBuf::from(
-            values
-                .get("--deployments")
-                .map_or(MAINNET_DEPLOYMENTS, String::as_str),
-        ),
+        deployments: deployments_path(&values),
         hermes_url: hermes_url(&values, rehearsal)?,
         rehearsal,
         once: switch("--once"),
     })
+}
+
+fn without_switches(rest: &[String]) -> Vec<String> {
+    let is_switch = |flag: &&String| SWITCHES.contains(&flag.as_str());
+    rest.iter()
+        .filter(|flag| !is_switch(flag))
+        .cloned()
+        .collect()
+}
+
+fn balance_floor(values: &BTreeMap<String, String>) -> Result<u64, String> {
+    let default = Some(DEFAULT_BALANCE_FLOOR_LAMPORTS);
+    number(values, "--balance-floor-lamports", default)
+}
+
+/// `--priority-fee-micro-lamports`, by default 1,000; `register-mainnet-majors` takes the same.
+///
+/// Example: `let micro_lamports_per_unit = priority_fee_flag(&values)?;`
+pub fn priority_fee_flag(values: &BTreeMap<String, String>) -> Result<u64, String> {
+    let Some(text) = values.get("--priority-fee-micro-lamports") else {
+        return Ok(DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS);
+    };
+    text.parse::<u64>().map_err(|_| {
+        format!(
+            "--priority-fee-micro-lamports got '{text}', expected micro-lamports per compute unit"
+        )
+    })
+}
+
+fn deployments_path(values: &BTreeMap<String, String>) -> PathBuf {
+    let given = values.get("--deployments").map(String::as_str);
+    PathBuf::from(given.unwrap_or(MAINNET_DEPLOYMENTS))
 }
 
 fn rpc_url(values: &BTreeMap<String, String>, env_url: Option<String>) -> Result<String, String> {

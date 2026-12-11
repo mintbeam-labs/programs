@@ -26,6 +26,7 @@ use mintbeam_keeper::hermes_client::{ApiKey, HttpHermesClient, HERMES_PUBLIC_BAS
 use mintbeam_keeper::hermes_throttle::PostThrottle;
 use mintbeam_keeper::keeper_session::{plan_limits, series_context, series_context_at};
 use mintbeam_keeper::keypair_file::load_keypair;
+use mintbeam_keeper::mainnet_guard::MajorsCluster;
 use mintbeam_keeper::mainnet_majors_args::parse_majors_args;
 use mintbeam_keeper::mainnet_majors_cli::run_mainnet_majors;
 use mintbeam_keeper::open_control::OpenControl;
@@ -104,46 +105,61 @@ fn run_publish_cli(raw: &[String]) -> Result<bool, String> {
     };
     let hot = load_keypair(&args.keypair)?;
     let rpc = HttpSolanaRpc::new(&args.url);
-    let genesis = rpc.genesis_hash().map_err(|e| e.to_string())?;
-    let deployment = publisher_deployment(&args, &genesis)?;
-    let mainnet_build = cfg!(feature = "mainnet");
-    let cluster = check_publish_target(
-        &args,
-        &genesis,
-        &hot.pubkey(),
-        mainnet_build,
-        deployment.as_ref(),
-    )?;
+    let cluster = checked_publish_target(&args, &rpc, &hot.pubkey())?;
     let hermes = publisher_hermes(&args)?;
-    let demand = args.demand_url.as_deref().map(demand_client);
-    let wall = SystemWallClock;
-    let poller = demand
-        .as_ref()
-        .map(|client| DemandPoller::new(client, &wall, FEEDS_DEMAND_LABEL));
-    let (file_store, memory_store) = (
-        args.spend_ledger.clone().map(FileLedgerStore::new),
-        MemoryLedgerStore::default(),
-    );
-    let store: &dyn LedgerStore = file_store.as_ref().map_or(&memory_store, |file| file);
-    let ledger = SpendLedger::load(store)?;
-    print_publish_settings(
-        &args,
-        cluster.name(),
-        &hot.pubkey(),
-        ledger.spent_in_day(wall.unix_ms()),
-    );
-    let sender = TransactionSender::new(&rpc, &ThreadWaiter, &hot);
-    let deps = TickDeps {
-        rpc: &rpc,
-        sender: &sender,
-        publisher: &hot,
-        hermes: &hermes,
-        demand: poller.as_ref(),
-        ledger: &ledger,
-        wall: &wall,
-    };
-    run_publisher(&deps, &args, &ThreadWaiter, &mut |line| println!("{line}"))?;
+    let store = publisher_ledger_store(args.spend_ledger.clone());
+    let ledger = SpendLedger::load(store.as_ref())?;
+    print_publish_settings(&args, cluster.name(), &hot.pubkey(), &ledger);
+    publish_until_stopped(&args, &rpc, &hot, &hermes, &ledger)?;
     Ok(true)
+}
+
+/// The cluster `rpc` serves, once the build, the deployments file and the hot key pass.
+fn checked_publish_target(
+    args: &PublishArgs,
+    rpc: &HttpSolanaRpc,
+    hot: &Pubkey,
+) -> Result<MajorsCluster, String> {
+    let genesis = rpc.genesis_hash().map_err(|e| e.to_string())?;
+    let deployment = publisher_deployment(args, &genesis)?;
+    let mainnet_build = cfg!(feature = "mainnet");
+    check_publish_target(args, &genesis, hot, mainnet_build, deployment.as_ref())
+}
+
+/// The ledger file `--spend-ledger` names, or one in memory for a rehearsal without it.
+fn publisher_ledger_store(path: Option<PathBuf>) -> Box<dyn LedgerStore> {
+    match path {
+        Some(path) => Box::new(FileLedgerStore::new(path)),
+        None => Box::new(MemoryLedgerStore::default()),
+    }
+}
+
+/// Ticks until `--once` is done or a tick stops the command (the balance floor, the ledger).
+fn publish_until_stopped(
+    args: &PublishArgs,
+    rpc: &HttpSolanaRpc,
+    hot: &Keypair,
+    hermes: &HttpHermesClient,
+    ledger: &SpendLedger,
+) -> Result<(), String> {
+    let demand = args.demand_url.as_deref().map(demand_client);
+    let poller = demand.as_ref().map(feeds_poller);
+    let sender = TransactionSender::new(rpc, &ThreadWaiter, hot);
+    let deps = TickDeps {
+        rpc,
+        sender: &sender,
+        publisher: hot,
+        hermes,
+        demand: poller.as_ref(),
+        ledger,
+        wall: &SystemWallClock,
+    };
+    run_publisher(&deps, args, &ThreadWaiter, &mut |line| println!("{line}"))
+}
+
+/// The app's demand answer for the `feeds` label, polled on the system clock.
+fn feeds_poller(client: &HttpDemandClient) -> DemandPoller<'_> {
+    DemandPoller::new(client, &SystemWallClock, FEEDS_DEMAND_LABEL)
 }
 
 /// The deployments file, when there is one, checked to describe the RPC's cluster.
@@ -167,7 +183,8 @@ fn publisher_hermes(args: &PublishArgs) -> Result<HttpHermesClient, String> {
     }
 }
 
-fn print_publish_settings(args: &PublishArgs, cluster: &str, hot: &Pubkey, spent: u64) {
+fn print_publish_settings(args: &PublishArgs, cluster: &str, hot: &Pubkey, ledger: &SpendLedger) {
+    let spent = ledger.spent_in_day(SystemWallClock.unix_ms());
     eprintln!("cluster:  {} ({cluster})", endpoint_label(&args.url));
     eprintln!("hot key:  {hot}");
     eprintln!(

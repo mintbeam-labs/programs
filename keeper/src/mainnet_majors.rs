@@ -129,23 +129,37 @@ pub fn register_majors(
     max_spend: Option<u64>,
     micro_lamports_per_unit: u64,
 ) -> Result<Vec<PricedTransaction>, String> {
-    let publisher = sender.payer();
     let mut sent = Vec::new();
     for target in missing {
-        let ix = register_major_ix(&publisher, &target.asset);
-        let landed = send_priced(
+        sent.push(register_major(
             sender,
             rpc,
-            &[ix],
-            &[],
-            &[publisher],
+            target,
             micro_lamports_per_unit,
-        )
-        .map_err(|e| format!("register_feed {}: {e}", target.asset.symbol))?;
-        sent.push(landed);
+        )?);
         check_spent(&sent, max_spend, target.asset.symbol)?;
     }
     Ok(sent)
+}
+
+/// One major's feed, registered by the publisher with a measured compute limit.
+fn register_major(
+    sender: &TransactionSender,
+    rpc: &dyn SolanaRpc,
+    target: &MajorTarget,
+    micro_lamports_per_unit: u64,
+) -> Result<PricedTransaction, String> {
+    let publisher = sender.payer();
+    let ix = register_major_ix(&publisher, &target.asset);
+    send_priced(
+        sender,
+        rpc,
+        &[ix],
+        &[],
+        &[publisher],
+        micro_lamports_per_unit,
+    )
+    .map_err(|e| format!("register_feed {}: {e}", target.asset.symbol))
 }
 
 /// Lamports the publisher lost over `sent`, from each transaction's balance change.

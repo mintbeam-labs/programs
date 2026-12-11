@@ -179,23 +179,35 @@ fn first_instructions(
     verify_with: Option<Pubkey>,
 ) -> Vec<Instruction> {
     let (payer, encoded) = (&accounts.payer, &accounts.encoded_vaa);
-    let create = match accounts.creation {
-        VaaCreation::SignedKey => create_encoded_vaa_ix(payer, encoded, vaa.len(), vaa_rent),
-        VaaCreation::PayerSeed(seed) => {
-            create_seeded_encoded_vaa_ix(payer, seed, vaa.len(), vaa_rent)
-        }
-    };
-    let mut instructions = match accounts.closing {
-        VaaClosing::Previous(Some(previous)) => vec![close_encoded_vaa_ix(payer, &previous)],
-        _ => Vec::new(),
-    };
+    let mut instructions = previous_close(accounts);
     instructions.extend([
-        create,
+        vaa_creation_ix(accounts, vaa.len(), vaa_rent),
         init_encoded_vaa_ix(payer, encoded),
         write_encoded_vaa_ix(payer, encoded, 0, &vaa[..written]),
     ]);
     instructions.extend(verify_with.map(|set| verify_encoded_vaa_ix(payer, encoded, &set)));
     instructions
+}
+
+/// The close of the previous publication's VAA, first in the transaction that replaces it.
+fn previous_close(accounts: &VaaAccounts) -> Vec<Instruction> {
+    match accounts.closing {
+        VaaClosing::Previous(Some(previous)) => {
+            vec![close_encoded_vaa_ix(&accounts.payer, &previous)]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The encoded VAA's creation: signed by its own key, or derived from a seed of the payer's.
+fn vaa_creation_ix(accounts: &VaaAccounts, vaa_len: usize, vaa_rent: u64) -> Instruction {
+    let (payer, encoded) = (&accounts.payer, &accounts.encoded_vaa);
+    match accounts.creation {
+        VaaCreation::SignedKey => create_encoded_vaa_ix(payer, encoded, vaa_len, vaa_rent),
+        VaaCreation::PayerSeed(seed) => {
+            create_seeded_encoded_vaa_ix(payer, seed, vaa_len, vaa_rent)
+        }
+    }
 }
 
 /// `start` then each step, in order, starting a new transaction when one would not fit.

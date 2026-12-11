@@ -177,13 +177,8 @@ fn send_missing(
 ) -> Result<Value, String> {
     let missing = missing_majors(rpc, targets)?;
     let sender = TransactionSender::new(rpc, waiter, publisher);
-    let sent = register_majors(
-        &sender,
-        rpc,
-        &missing,
-        args.max_spend_lamports,
-        args.priority_fee_micro_lamports,
-    )?;
+    let (ceiling, priority) = (args.max_spend_lamports, args.priority_fee_micro_lamports);
+    let sent = register_majors(&sender, rpc, &missing, ceiling, priority)?;
     let entries: Vec<Value> = missing
         .iter()
         .zip(&sent)

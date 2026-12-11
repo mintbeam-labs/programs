@@ -29,16 +29,27 @@ pub fn run_publisher(
         if args.once {
             return Ok(());
         }
-        let (next_ms, skipped) = next_slot(slot_ms, now_ms, args.every_secs);
-        if skipped > 0 {
-            emit(&json!({"event": "overrun", "tick_ms": now_ms - slot_ms,
-                "skipped_ticks": skipped, "every_secs": args.every_secs}));
-        }
-        waiter.wait(Duration::from_millis(
-            u64::try_from(next_ms - now_ms).unwrap_or(0),
-        ));
-        slot_ms = next_ms;
+        slot_ms = wait_for_next_slot(waiter, emit, slot_ms, now_ms, args.every_secs);
     }
+}
+
+/// Waits for the next free slot of the grid and returns it; slots a long tick ran over
+/// pass unused, said in an `overrun` line, so publications never overlap or queue up.
+fn wait_for_next_slot(
+    waiter: &dyn Waiter,
+    emit: &mut dyn FnMut(&Value),
+    slot_ms: i64,
+    now_ms: i64,
+    every_secs: i64,
+) -> i64 {
+    let (next_ms, skipped) = next_slot(slot_ms, now_ms, every_secs);
+    if skipped > 0 {
+        emit(&json!({"event": "overrun", "tick_ms": now_ms - slot_ms,
+            "skipped_ticks": skipped, "every_secs": every_secs}));
+    }
+    let pause_ms = u64::try_from(next_ms - now_ms).unwrap_or(0);
+    waiter.wait(Duration::from_millis(pause_ms));
+    next_ms
 }
 
 /// One tick, its line stamped with how long it took; returns the time it ended.

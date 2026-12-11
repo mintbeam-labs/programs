@@ -9,6 +9,7 @@
 
 use anchor_lang::prelude::Pubkey;
 use mintbeam_feeds::ObservedPrice;
+use pythnet_sdk::messages::PriceFeedMessage;
 use pythnet_sdk::wire::v1::MerklePriceUpdate;
 
 use crate::chain::SolanaRpc;
@@ -107,20 +108,7 @@ fn newest_post<'a>(
     major: &DueMajor,
 ) -> Result<Option<(&'a [u8], FeedPost)>, String> {
     let feed_id = FeedId::from_hex(major.asset.pyth_feed_id)?.0;
-    let found = payloads
-        .iter()
-        .filter_map(|payload| {
-            payload
-                .update_for(&feed_id)
-                .map(|(update, message)| (payload, update, message))
-        })
-        .max_by_key(|(_, _, message)| message.publish_time);
-    let Some((payload, update, message)) = found else {
-        let symbol = major.asset.symbol;
-        return Err(format!(
-            "Hermes sent no update for {symbol}, expected one per requested feed"
-        ));
-    };
+    let (payload, update, message) = newest_update(payloads, &feed_id, major.asset.symbol)?;
     if major
         .stored_publish_time
         .is_some_and(|stored| message.publish_time <= stored)
@@ -136,6 +124,24 @@ fn newest_post<'a>(
         expo: message.exponent,
     };
     Ok(Some((&payload.vaa, post)))
+}
+
+/// The newest update of `feed_id` among the payloads, with the payload carrying it.
+fn newest_update<'a>(
+    payloads: &'a [SignedPayload],
+    feed_id: &[u8; 32],
+    symbol: &str,
+) -> Result<(&'a SignedPayload, &'a MerklePriceUpdate, PriceFeedMessage), String> {
+    let carried = |payload: &'a SignedPayload| {
+        let (update, message) = payload.update_for(feed_id)?;
+        Some((payload, update, message))
+    };
+    let found = payloads.iter().filter_map(carried);
+    found
+        .max_by_key(|(_, _, message)| message.publish_time)
+        .ok_or_else(|| {
+            format!("Hermes sent no update for {symbol}, expected one per requested feed")
+        })
 }
 
 fn add_to_group(groups: &mut Vec<VaaGroup>, vaa: &[u8], post: FeedPost) -> Result<(), String> {

@@ -47,28 +47,28 @@ pub fn check_hot_key(hot_key: &Pubkey, deployment: Option<&Value>) -> Result<(),
 
 /// The owner's two keys, then those the deployments file names.
 fn refused_keys(deployment: Option<&Value>) -> Vec<(Pubkey, &'static str)> {
-    let mut named = vec![
-        (
-            MAINNET_PUBLISHER.to_string(),
-            "mainnet publisher and deploy payer",
-        ),
-        (
-            MAINNET_UPGRADE_AUTHORITY.to_string(),
-            "mainnet upgrade authority",
-        ),
+    let owner = [
+        (MAINNET_PUBLISHER, "mainnet publisher and deploy payer"),
+        (MAINNET_UPGRADE_AUTHORITY, "mainnet upgrade authority"),
     ];
-    if let Some(content) = deployment {
-        let field = |name: &str| content[name].as_str().unwrap_or_default().to_string();
-        named.push((field("publisher"), "deployments file's publisher"));
-        named.push((
+    let named = owner
+        .into_iter()
+        .chain(deployment.map_or(Vec::new(), file_keys));
+    named
+        .filter_map(|(text, role)| Pubkey::from_str(text).ok().map(|key| (key, role)))
+        .collect()
+}
+
+/// The publisher and upgrade authority a deployments file names (empty when absent).
+fn file_keys(content: &Value) -> Vec<(&str, &'static str)> {
+    let field = |name: &str| content[name].as_str().unwrap_or_default();
+    vec![
+        (field("publisher"), "deployments file's publisher"),
+        (
             field("upgrade_authority"),
             "deployments file's upgrade authority",
-        ));
-    }
-    named
-        .into_iter()
-        .filter_map(|(text, role)| Pubkey::from_str(&text).ok().map(|key| (key, role)))
-        .collect()
+        ),
+    ]
 }
 
 #[cfg(test)]

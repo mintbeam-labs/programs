@@ -89,9 +89,7 @@ pub fn tick(deps: &TickDeps, args: &PublishArgs) -> Result<Value, String> {
 }
 
 fn publish_due(deps: &TickDeps, args: &PublishArgs) -> Result<Value, TickHalt> {
-    let now = SysvarClock::new(deps.rpc)
-        .unix_now()
-        .map_err(|e| e.to_string())?;
+    let now = cluster_now(deps.rpc)?;
     let due = due_majors(deps.rpc, now)?;
     if due.is_empty() {
         return Ok(json!({"event": "fresh", "cluster_unix": now}));
@@ -106,11 +104,18 @@ fn publish_due(deps: &TickDeps, args: &PublishArgs) -> Result<Value, TickHalt> {
         return Ok(json!({"event": "nothing_newer", "due": symbols(&due)}));
     }
     let outcome = publish_groups(&publish_context(deps, args), &groups);
-    let now_ms = deps.wall.unix_ms();
+    let spent_at = deps.wall.unix_ms();
     deps.ledger
-        .record(now_ms, outcome.fees())
+        .record(spent_at, outcome.fees())
         .map_err(TickHalt::Stop)?;
     Ok(publication_line(deps, args, &groups, &outcome, balance))
+}
+
+/// The cluster's own Unix time, which account ages are measured against.
+fn cluster_now(rpc: &dyn SolanaRpc) -> Result<i64, String> {
+    SysvarClock::new(rpc)
+        .unix_now()
+        .map_err(|e| format!("the cluster's clock: {e}"))
 }
 
 fn check_floor(balance: u64, floor: u64) -> Result<(), TickHalt> {

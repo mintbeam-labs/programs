@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::pool_cli_args::flag_values;
-use crate::publish_args::DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS;
+use crate::publish_args::priority_fee_flag;
 
 /// The command's name on the keeper's command line.
 pub const MAJORS_COMMAND: &str = "register-mainnet-majors";
@@ -68,7 +68,7 @@ fn majors_args(rest: &[String], env_url: Option<String>) -> Result<MajorsArgs, S
         dry_run: switch("--dry-run"),
         rehearsal,
         max_spend_lamports: max_spend(&values, rehearsal)?,
-        priority_fee_micro_lamports: priority_fee(&values)?,
+        priority_fee_micro_lamports: priority_fee_flag(&values)?,
     })
 }
 
@@ -103,18 +103,6 @@ fn max_spend(values: &BTreeMap<String, String>, rehearsal: bool) -> Result<Optio
     text.parse::<u64>()
         .map(Some)
         .map_err(|_| format!("--max-spend-lamports got '{text}', expected a whole number"))
-}
-
-/// `--priority-fee-micro-lamports`, by default the publisher's.
-fn priority_fee(values: &BTreeMap<String, String>) -> Result<u64, String> {
-    let Some(text) = values.get("--priority-fee-micro-lamports") else {
-        return Ok(DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS);
-    };
-    text.parse::<u64>().map_err(|_| {
-        format!(
-            "--priority-fee-micro-lamports got '{text}', expected micro-lamports per compute unit"
-        )
-    })
 }
 
 fn required<'a>(values: &'a BTreeMap<String, String>, flag: &str) -> Result<&'a str, String> {
