@@ -65,6 +65,9 @@ class ContainerTests(unittest.TestCase):
         self.assertEqual(feature_arguments(self.dockerfile, ""), [])
         self.assertEqual(feature_arguments(self.dockerfile, "mainnet"), ["--features", "mainnet"])
 
+    def test_builds_of_both_features_take_the_target_cache_in_turn(self) -> None:
+        self.assertIn("--mount=type=cache,target=/src/target,sharing=locked", self.dockerfile)
+
     def test_helpers_reject_what_they_cannot_read(self) -> None:
         with self.assertRaisesRegex(ValueError, "KEEPER_FEATURES"):
             feature_arguments("RUN cargo build\n", "")

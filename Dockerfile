@@ -36,9 +36,11 @@ COPY programs programs
 COPY tests tests
 COPY keeper keeper
 # Cache mounts keep downloaded crates and built dependencies between builds; the binary
-# is copied out because the target folder is not part of the image layer.
+# is copied out because the target folder is not part of the image layer. The target cache
+# is locked: the devnet keeper and the mainnet publisher share it, and two builds at once
+# could otherwise copy out each other's binary between cargo's exit and the `cp`.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
+    --mount=type=cache,target=/src/target,sharing=locked \
     cargo build --locked --release -p mintbeam_keeper --bin mintbeam-keeper \
         ${KEEPER_FEATURES:+--features "$KEEPER_FEATURES"} \
     && cp target/release/mintbeam-keeper /usr/local/bin/mintbeam-keeper
