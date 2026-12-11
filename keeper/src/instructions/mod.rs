@@ -6,6 +6,7 @@ use anchor_lang::prelude::{pubkey, Pubkey};
 pub mod amm;
 pub mod feeds;
 pub mod predict;
+pub mod push_oracle;
 pub mod pyth_receiver;
 pub mod token;
 pub mod wormhole;

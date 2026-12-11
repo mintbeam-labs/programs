@@ -63,9 +63,8 @@ pub fn push_price_address(paired: &Pubkey) -> Result<Pubkey, String> {
 /// The shard-zero push account of any Pyth feed id (how fresh it is varies by feed).
 /// Example: `push_price_address_of(&FeedId::from_hex(BTC)?.0)`.
 pub fn push_price_address_of(feed_id: &[u8; 32]) -> Pubkey {
-    Pubkey::find_program_address(
-        &[&0u16.to_le_bytes(), feed_id],
-        &pyth_solana_receiver_sdk::PYTH_PUSH_ORACLE_ID,
+    crate::instructions::push_oracle::price_feed_address(
+        crate::instructions::push_oracle::MAJORS_SHARD,
+        feed_id,
     )
-    .0
 }
