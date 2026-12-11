@@ -386,6 +386,7 @@ publish_saved() {
     python3 "$ROOT/scripts/fork_rehearsal.py" check-posted "$FORK" \
         "$BTC_PUSH_ACCOUNT=$ROOT/tests/fixtures/pyth/btc_usd_$SAVED_PUBLISH_TIME.json" \
         "$ETH_PUSH_ACCOUNT=$ROOT/tests/fixtures/pyth/eth_usd_$SAVED_PUBLISH_TIME.json"
+    python3 "$ROOT/scripts/fork_rehearsal.py" check-published "$FORK" "$SCRATCH/logs/$STEP.out" >/dev/null
 }
 
 # Pyth's Hermes needs the key; without it this says so and moves on.
@@ -399,6 +400,10 @@ publish_live() {
         --url "$FORK" --deployments "$SCRATCH/mainnet.json" --once --keypair "$(key hot)" \
         --max-spend-lamports-per-day "$PUBLISH_CEILING"
     expect_event published
+    python3 "$ROOT/scripts/fork_rehearsal.py" check-published "$FORK" "$SCRATCH/logs/$STEP.out"
+    # A fresh update is seconds old and the offline fork runs slow: a read behind its
+    # publish time would be refused as from the future.
+    python3 "$ROOT/scripts/fork_rehearsal.py" sync-clock "$FORK" >/dev/null
     step "register-mainnet-majors after a Hermes publication" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
     python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$FORK" "$SCRATCH/logs/$STEP.out"
 }

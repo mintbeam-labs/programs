@@ -163,14 +163,26 @@ class PublishedAccountTests(unittest.TestCase):
 
     def test_a_posted_account_must_hold_the_saved_price_and_time(self) -> None:
         posted = self.fork_holding(4_656_824_955_344, 1_796_591_400)
-        lines = fork_rehearsal.check_posted(posted, FORK, {PYTH: self.SAVED})
+        wanted = {PYTH: fork_rehearsal.posted_state(4_656_824_955_344, 1_796_591_400)}
+        lines = fork_rehearsal.check_posted(posted, FORK, wanted)
         self.assertIn("as posted", lines[0])
         with self.assertRaisesRegex(RuntimeError, "expected the posted update"):
-            fork_rehearsal.check_posted(self.fork_holding(4_656_824_955_344, NOW), FORK, {PYTH: self.SAVED})
+            fork_rehearsal.check_posted(self.fork_holding(4_656_824_955_344, NOW), FORK, wanted)
+
+    def test_a_publication_line_says_what_each_account_must_hold(self) -> None:
+        line = {"event": "published", "posts": [{"account": PYTH, "price": "4656824955344",
+                                                 "publish_time": 1_796_591_400, "symbol": "BTC/USD"}]}
+        output = "cluster:  http://127.0.0.1:28999 (rehearsal)\n" + json.dumps(line) + "\n"
+        self.assertEqual(fork_rehearsal.published_expectations(output),
+                         {PYTH: fork_rehearsal.posted_state(4_656_824_955_344, 1_796_591_400)})
+        with self.assertRaisesRegex(ValueError, "'capped'"):
+            fork_rehearsal.published_expectations(json.dumps({"event": "capped"}))
+        with self.assertRaisesRegex(ValueError, "None"):
+            fork_rehearsal.published_expectations("no line at all")
 
     def test_check_posted_takes_address_equals_file_pairs(self) -> None:
         with self.assertRaisesRegex(ValueError, "<address>=<saved update.json>"):
-            fork_rehearsal.posted_expectations([PYTH])
+            fork_rehearsal.saved_expectations([PYTH])
         with tempfile.TemporaryDirectory() as folder:
             saved = pathlib.Path(folder) / "btc.json"
             saved.write_text(json.dumps(self.SAVED))

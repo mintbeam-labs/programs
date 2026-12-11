@@ -13,6 +13,7 @@ Usage: python3 scripts/fork_rehearsal.py stand-in-source <lib.rs> <stand-in id>
        python3 scripts/fork_rehearsal.py compare-reads <fork url> <register-mainnet-majors output.json>
        python3 scripts/fork_rehearsal.py age-accounts <fork url> <publish time> <address>...
        python3 scripts/fork_rehearsal.py check-posted <fork url> <address>=<saved update.json>...
+       python3 scripts/fork_rehearsal.py check-published <fork url> <publish-mainnet-prices output>
 """
 
 import base64
@@ -200,33 +201,54 @@ def age_accounts(rpc: JsonRpc, fork: str, publish_time: int, addresses: list[str
 
 
 def check_posted(rpc: JsonRpc, fork: str, expected: dict[str, dict]) -> list[str]:
-    """Each account against the saved Hermes update posted into it: the same price and
+    """Each account against the state the update posted into it leaves: the same price and
     publish time, fully verified. Refuses any difference.
 
-    Example: check_posted(http_json_rpc, fork, {btc_account: saved_btc_body}).
+    Example: check_posted(http_json_rpc, fork, {btc_account: posted_state(7, 1_796_591_400)}).
     """
     accounts = fetch_accounts(rpc, fork, list(expected))
     lines = []
-    for address, body in expected.items():
+    for address, wanted in expected.items():
         stored = layouts.pyth_price(base64.b64decode(accounts[address]["data"][0]))
-        parsed = body["parsed"][0]
-        wanted = {"mantissa": int(parsed["price"]["price"]), "publish_time": parsed["price"]["publish_time"],
-                  "full": True}
         if stored != wanted:
             raise RuntimeError(f"{address} holds {stored}, expected the posted update {wanted}")
         lines.append(f"{address}: price {stored['mantissa']} at {stored['publish_time']}, Full, as posted")
     return lines
 
 
-def posted_expectations(pairs: list[str]) -> dict[str, dict]:
-    """`address=saved.json` arguments as {address: saved body}.
+def posted_state(mantissa: int, publish_time: int) -> dict:
+    """What a fully verified post of a price leaves in its Pyth account.
 
-    Example: posted_expectations(["4cSM…=tests/fixtures/pyth/btc_usd_1796591400.json"]).
+    Example: check_posted(rpc, fork, {btc_account: posted_state(4_656_824_955_344, 1_796_591_400)}).
+    """
+    return {"mantissa": mantissa, "publish_time": publish_time, "full": True}
+
+
+def saved_expectations(pairs: list[str]) -> dict[str, dict]:
+    """`address=saved.json` arguments as {address: the state posting that saved update leaves}.
+
+    Example: saved_expectations(["4cSM…=tests/fixtures/pyth/btc_usd_1796591400.json"]).
     """
     if not all("=" in pair for pair in pairs):
         raise ValueError(f"arguments {pairs}, expected <address>=<saved update.json> each")
     split = (pair.split("=", 1) for pair in pairs)
-    return {address: json.loads(pathlib.Path(saved).read_text()) for address, saved in split}
+    prices = {address: json.loads(pathlib.Path(saved).read_text())["parsed"][0]["price"] for address, saved in split}
+    return {address: posted_state(int(price["price"]), price["publish_time"]) for address, price in prices.items()}
+
+
+def published_expectations(output: str) -> dict[str, dict]:
+    """The posts of a `publish-mainnet-prices --once` output, as {account: state}: with a
+    live Hermes there is no saved update to compare with, only what the publisher says it
+    posted. Refuses an output whose last JSON line is not a `published` event.
+
+    Example: published_expectations(pathlib.Path("logs/27.out").read_text()).
+    """
+    lines = [line for line in output.splitlines() if line.startswith("{")]
+    publication = json.loads(lines[-1]) if lines else {}
+    if publication.get("event") != "published":
+        raise ValueError(f"publication event {publication.get('event')!r}, expected a 'published' line")
+    posts = publication["posts"]
+    return {post["account"]: posted_state(int(post["price"]), post["publish_time"]) for post in posts}
 
 
 def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
@@ -246,7 +268,10 @@ def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
         lines = age_accounts(rpc, rest[0], int(rest[1]), rest[2:])
         return "\n".join(json.dumps(line) for line in lines)
     if command == "check-posted" and len(rest) >= 2:
-        return "\n".join(check_posted(rpc, rest[0], posted_expectations(rest[1:])))
+        return "\n".join(check_posted(rpc, rest[0], saved_expectations(rest[1:])))
+    if command == "check-published" and len(rest) == 2:
+        expected = published_expectations(pathlib.Path(rest[1]).read_text())
+        return "\n".join(check_posted(rpc, rest[0], expected))
     raise ValueError(f"arguments {arguments}, expected {USAGE}")
 
 
