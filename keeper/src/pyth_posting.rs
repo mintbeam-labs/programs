@@ -1,7 +1,10 @@
-//! The Pyth posting in two transactions, as the Pyth SDKs do it: (1) create the encoded
-//! VAA account, write as much of the VAA as fits and, if all of it fit, verify it;
-//! (2) write the rest and verify (if not done yet), `post_update` the Merkle-proven price
-//! and close the encoded VAA. Sizes are measured, so a VAA with more signatures still fits.
+//! The Pyth posting, as the Pyth SDKs do it: (1) create the encoded VAA account, write as
+//! much of the VAA as fits and, if all of it fit, verify it; (2) write the rest and verify
+//! (if not done yet), run the posts that read the verified VAA, and close it. The rounds
+//! post one price with the receiver's `post_update` in exactly two transactions
+//! ([`posting_transactions`]); the mainnet publisher posts several through the push oracle
+//! and lets [`vaa_postings`] pack them into as many transactions as their sizes need.
+//! Sizes are measured, so a VAA with more signatures still fits.
 
 use anchor_lang::prelude::Pubkey;
 use pythnet_sdk::wire::v1::MerklePriceUpdate;
@@ -27,6 +30,13 @@ pub struct PostingKeys {
     pub price_update: Pubkey,
 }
 
+/// Who pays for a VAA posting and the encoded VAA account it creates and closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaaAccounts {
+    pub payer: Pubkey,
+    pub encoded_vaa: Pubkey,
+}
+
 /// Instructions of the two transactions. The first is signed by the encoded VAA key,
 /// the second by the price update key (both besides the payer).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,7 +60,7 @@ pub fn guardian_set_index(vaa: &[u8]) -> Result<u32, String> {
     ))
 }
 
-/// Both transactions of a posting; `vaa_rent` funds the encoded VAA account.
+/// Both transactions of a round's posting; `vaa_rent` funds the encoded VAA account.
 ///
 /// Example: `posting_transactions(&keys, &update.signed.vaa, &update.merkle_update, rent)?`.
 pub fn posting_transactions(
@@ -59,33 +69,74 @@ pub fn posting_transactions(
     update: &MerklePriceUpdate,
     vaa_rent: u64,
 ) -> Result<PostingTransactions, String> {
-    let guardian_set = guardian_set_address(guardian_set_index(vaa)?);
-    let whole = first_instructions(keys, vaa, vaa_rent, vaa.len(), Some(guardian_set));
-    if serialized_len(&whole, &keys.payer) <= PACKET_DATA_SIZE {
-        let post = second_instructions(keys, update, None);
-        return checked(
-            PostingTransactions {
-                verify: whole,
-                post,
-            },
-            &keys.payer,
-        );
+    let accounts = VaaAccounts {
+        payer: keys.payer,
+        encoded_vaa: keys.encoded_vaa,
+    };
+    let post = post_update_ix(&keys.payer, &keys.encoded_vaa, &keys.price_update, update);
+    let transactions = vaa_postings(&accounts, vaa, vaa_rent, &[post], &[])?;
+    match <[Vec<Instruction>; 2]>::try_from(transactions) {
+        Ok([verify, post]) => Ok(PostingTransactions { verify, post }),
+        Err(found) => Err(format!(
+            "posting needs {} transactions, expected 2",
+            found.len()
+        )),
     }
-    let written = first_chunk_len(keys, vaa, vaa_rent);
-    let verify = first_instructions(keys, vaa, vaa_rent, written, None);
-    let rest = Some((written, &vaa[written..], guardian_set));
-    let post = second_instructions(keys, update, rest);
-    checked(PostingTransactions { verify, post }, &keys.payer)
+}
+
+/// Transactions that verify `vaa` once, run `posts` (each reading the verified encoded
+/// VAA) and close it in the last one. The first transaction is also signed by the encoded
+/// VAA key. `carried` are instructions the sender adds to every transaction (a compute
+/// budget): counted in each size here, not returned.
+///
+/// Example: `vaa_postings(&accounts, &vaa, rent, &[btc, eth], &budget)?.len() >= 2`.
+pub fn vaa_postings(
+    accounts: &VaaAccounts,
+    vaa: &[u8],
+    vaa_rent: u64,
+    posts: &[Instruction],
+    carried: &[Instruction],
+) -> Result<Vec<Vec<Instruction>>, String> {
+    let (first, tail) = verify_split(accounts, vaa, vaa_rent, carried)?;
+    let mut steps = posts.to_vec();
+    steps.push(close_encoded_vaa_ix(&accounts.payer, &accounts.encoded_vaa));
+    let mut transactions = vec![first];
+    transactions.extend(packed(tail, &steps, &accounts.payer, carried));
+    checked(&transactions, &accounts.payer, carried)?;
+    Ok(transactions)
+}
+
+/// The first transaction and what the next must start with: nothing when the whole VAA
+/// was written and verified in the first, else the rest of it and the verification.
+fn verify_split(
+    accounts: &VaaAccounts,
+    vaa: &[u8],
+    vaa_rent: u64,
+    carried: &[Instruction],
+) -> Result<(Vec<Instruction>, Vec<Instruction>), String> {
+    let guardian_set = guardian_set_address(guardian_set_index(vaa)?);
+    let whole = first_instructions(accounts, vaa, vaa_rent, vaa.len(), Some(guardian_set));
+    if fits(&whole, &accounts.payer, carried) {
+        return Ok((whole, Vec::new()));
+    }
+    let written = first_chunk_len(accounts, vaa, vaa_rent, carried);
+    let (payer, encoded) = (&accounts.payer, &accounts.encoded_vaa);
+    let tail = vec![
+        write_encoded_vaa_ix(payer, encoded, written as u32, &vaa[written..]),
+        verify_encoded_vaa_ix(payer, encoded, &guardian_set),
+    ];
+    let first = first_instructions(accounts, vaa, vaa_rent, written, None);
+    Ok((first, tail))
 }
 
 fn first_instructions(
-    keys: &PostingKeys,
+    accounts: &VaaAccounts,
     vaa: &[u8],
     vaa_rent: u64,
     written: usize,
     verify_with: Option<Pubkey>,
 ) -> Vec<Instruction> {
-    let (payer, encoded) = (&keys.payer, &keys.encoded_vaa);
+    let (payer, encoded) = (&accounts.payer, &accounts.encoded_vaa);
     let mut instructions = vec![
         create_encoded_vaa_ix(payer, encoded, vaa.len(), vaa_rent),
         init_encoded_vaa_ix(payer, encoded),
@@ -95,49 +146,60 @@ fn first_instructions(
     instructions
 }
 
-/// `rest` is (offset, bytes, guardian set) when part of the VAA is still unwritten.
-fn second_instructions(
-    keys: &PostingKeys,
-    update: &MerklePriceUpdate,
-    rest: Option<(usize, &[u8], Pubkey)>,
-) -> Vec<Instruction> {
-    let (payer, encoded) = (&keys.payer, &keys.encoded_vaa);
-    let mut instructions = Vec::new();
-    if let Some((offset, bytes, set)) = rest {
-        instructions.push(write_encoded_vaa_ix(payer, encoded, offset as u32, bytes));
-        instructions.push(verify_encoded_vaa_ix(payer, encoded, &set));
+/// `start` then each step, in order, starting a new transaction when one would not fit.
+fn packed(
+    start: Vec<Instruction>,
+    steps: &[Instruction],
+    payer: &Pubkey,
+    carried: &[Instruction],
+) -> Vec<Vec<Instruction>> {
+    let mut transactions = Vec::new();
+    let mut current = start;
+    for step in steps {
+        let mut grown = current.clone();
+        grown.push(step.clone());
+        if !current.is_empty() && !fits(&grown, payer, carried) {
+            transactions.push(std::mem::replace(&mut current, vec![step.clone()]));
+            continue;
+        }
+        current = grown;
     }
-    instructions.push(post_update_ix(payer, encoded, &keys.price_update, update));
-    instructions.push(close_encoded_vaa_ix(payer, encoded));
-    instructions
+    transactions.push(current);
+    transactions
 }
 
 /// VAA bytes the first transaction can carry besides create, init and an empty write.
-fn first_chunk_len(keys: &PostingKeys, vaa: &[u8], vaa_rent: u64) -> usize {
-    let overhead = serialized_len(
-        &first_instructions(keys, vaa, vaa_rent, 0, None),
-        &keys.payer,
-    );
+fn first_chunk_len(
+    accounts: &VaaAccounts,
+    vaa: &[u8],
+    vaa_rent: u64,
+    carried: &[Instruction],
+) -> usize {
+    let empty = first_instructions(accounts, vaa, vaa_rent, 0, None);
+    let overhead = serialized_len(&[carried, &empty].concat(), &accounts.payer);
     let room = PACKET_DATA_SIZE.saturating_sub(overhead + LENGTH_PREFIX_MARGIN);
     room.min(vaa.len())
 }
 
+fn fits(instructions: &[Instruction], payer: &Pubkey, carried: &[Instruction]) -> bool {
+    serialized_len(&[carried, instructions].concat(), payer) <= PACKET_DATA_SIZE
+}
+
 fn checked(
-    transactions: PostingTransactions,
+    transactions: &[Vec<Instruction>],
     payer: &Pubkey,
-) -> Result<PostingTransactions, String> {
-    for (name, instructions) in [
-        ("verify", &transactions.verify),
-        ("post", &transactions.post),
-    ] {
-        let size = serialized_len(instructions, payer);
+    carried: &[Instruction],
+) -> Result<(), String> {
+    for (index, instructions) in transactions.iter().enumerate() {
+        let size = serialized_len(&[carried, instructions].concat(), payer);
         if size > PACKET_DATA_SIZE {
             return Err(format!(
-                "{name} transaction of {size} bytes, expected at most {PACKET_DATA_SIZE}"
+                "transaction {} of the posting is {size} bytes, expected at most {PACKET_DATA_SIZE}",
+                index + 1
             ));
         }
     }
-    Ok(transactions)
+    Ok(())
 }
 
 /// Wire size of a transaction with these instructions, signatures included.
@@ -206,5 +268,72 @@ mod tests {
     fn a_vaa_too_long_for_two_transactions_is_refused_with_its_size() {
         let error = posting_transactions(&keys(), &vaa(3_000), &update(), 1).unwrap_err();
         assert!(error.contains("expected at most 1232"), "{error}");
+    }
+
+    fn accounts(keys: &PostingKeys) -> VaaAccounts {
+        VaaAccounts {
+            payer: keys.payer,
+            encoded_vaa: keys.encoded_vaa,
+        }
+    }
+
+    /// A post that reads the encoded VAA, about as large as a push oracle update.
+    fn post(keys: &PostingKeys) -> Instruction {
+        post_update_ix(
+            &keys.payer,
+            &keys.encoded_vaa,
+            &Pubkey::new_unique(),
+            &update(),
+        )
+    }
+
+    #[test]
+    fn several_posts_share_one_verification_and_the_close_comes_last() {
+        let keys = keys();
+        let posts = [post(&keys), post(&keys), post(&keys)];
+        let transactions = vaa_postings(&accounts(&keys), &vaa(1_000), 1, &posts, &[]).unwrap();
+        let all: Vec<&Instruction> = transactions.iter().flatten().collect();
+        let verifies = all
+            .iter()
+            .filter(|ix| ix.data[..8] == crate::instructions::wormhole::VERIFY_ENCODED_VAA_V1)
+            .count();
+        assert_eq!(verifies, 1);
+        assert_eq!(all.iter().filter(|ix| ix.data == posts[0].data).count(), 3);
+        assert_eq!(
+            all.last().unwrap().data,
+            close_encoded_vaa_ix(&keys.payer, &keys.encoded_vaa).data
+        );
+        assert!(
+            transactions.len() > 2,
+            "three posts do not fit beside the rest of a long VAA"
+        );
+        assert!(transactions
+            .iter()
+            .all(|tx| serialized_len(tx, &keys.payer) <= PACKET_DATA_SIZE));
+    }
+
+    #[test]
+    fn carried_instructions_count_in_every_size_but_are_not_returned() {
+        use solana_compute_budget_interface::ComputeBudgetInstruction;
+        let keys = keys();
+        let budget = vec![
+            ComputeBudgetInstruction::set_compute_unit_limit(1_400_000),
+            ComputeBudgetInstruction::set_compute_unit_price(u64::MAX),
+        ];
+        let bare = vaa_postings(&accounts(&keys), &vaa(1_000), 1, &[post(&keys)], &[]).unwrap();
+        let carried =
+            vaa_postings(&accounts(&keys), &vaa(1_000), 1, &[post(&keys)], &budget).unwrap();
+        let first_write = |transactions: &[Vec<Instruction>]| transactions[0][2].data.len();
+        assert!(
+            first_write(&carried) < first_write(&bare),
+            "the budget takes room from the first VAA chunk"
+        );
+        for transaction in &carried {
+            assert!(
+                serialized_len(&[budget.as_slice(), transaction].concat(), &keys.payer)
+                    <= PACKET_DATA_SIZE
+            );
+            assert!(!transaction.contains(&budget[0]));
+        }
     }
 }
