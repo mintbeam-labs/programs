@@ -10,7 +10,10 @@ use serde_json::{json, Value};
 use solana_message::Message;
 use solana_transaction::Transaction;
 
-use crate::chain::sender::{SentTransaction, TransactionSender};
+use crate::chain::priced_sender::{
+    priority_lamports, send_priced, PricedTransaction, MAX_COMPUTE_UNITS,
+};
+use crate::chain::sender::TransactionSender;
 use crate::chain::SolanaRpc;
 use crate::config::{Asset, ASSETS, FEED_LIMITS};
 use crate::dex_price_read::{observed_from_return, telling_logs};
@@ -84,14 +87,17 @@ fn check_registered(target: &MajorTarget, config: &FeedConfig) -> Result<(), Str
     ))
 }
 
-/// Rent of one `FeedConfig` plus the fee of its one-signature transaction.
+/// Rent of one `FeedConfig` plus the most its one-signature transaction can pay in fees at
+/// `micro_lamports_per_unit` (priority over the largest compute budget).
 ///
-/// Example: `feed_cost(&rpc)? * missing.len() as u64`.
-pub fn feed_cost(rpc: &dyn SolanaRpc) -> Result<u64, String> {
+/// Example: `feed_cost(&rpc, 1_000)? * missing.len() as u64`.
+pub fn feed_cost(rpc: &dyn SolanaRpc, micro_lamports_per_unit: u64) -> Result<u64, String> {
     let rent = rpc
         .rent_minimum(8 + FeedConfig::INIT_SPACE)
         .map_err(|e| e.to_string())?;
-    Ok(rent + SIGNATURE_FEE_LAMPORTS)
+    Ok(rent
+        + SIGNATURE_FEE_LAMPORTS
+        + priority_lamports(MAX_COMPUTE_UNITS, micro_lamports_per_unit))
 }
 
 /// Refuse a cost above the ceiling or the publisher's balance.
@@ -111,21 +117,31 @@ pub fn check_budget(cost: u64, max_spend: Option<u64>, balance: u64) -> Result<(
     Ok(())
 }
 
-/// One transaction per missing feed; stops once the publisher has spent more than `max_spend`.
+/// One transaction per missing feed, each with a compute limit measured by simulation and
+/// a priority of `micro_lamports_per_unit`; stops once the publisher has spent more than
+/// `max_spend`.
 ///
-/// Example: `register_majors(&sender, &missing, Some(10_000_000))?.len() == missing.len()`.
+/// Example: `register_majors(&sender, &rpc, &missing, Some(10_000_000), 1_000)?.len()`.
 pub fn register_majors(
     sender: &TransactionSender,
+    rpc: &dyn SolanaRpc,
     missing: &[MajorTarget],
     max_spend: Option<u64>,
-) -> Result<Vec<SentTransaction>, String> {
+    micro_lamports_per_unit: u64,
+) -> Result<Vec<PricedTransaction>, String> {
     let publisher = sender.payer();
     let mut sent = Vec::new();
     for target in missing {
         let ix = register_major_ix(&publisher, &target.asset);
-        let landed = sender
-            .send(&[ix], &[], &[publisher])
-            .map_err(|e| format!("register_feed {}: {e}", target.asset.symbol))?;
+        let landed = send_priced(
+            sender,
+            rpc,
+            &[ix],
+            &[],
+            &[publisher],
+            micro_lamports_per_unit,
+        )
+        .map_err(|e| format!("register_feed {}: {e}", target.asset.symbol))?;
         sent.push(landed);
         check_spent(&sent, max_spend, target.asset.symbol)?;
     }
@@ -135,13 +151,13 @@ pub fn register_majors(
 /// Lamports the publisher lost over `sent`, from each transaction's balance change.
 ///
 /// Example: `spent_lamports(&sent) <= ceiling`.
-pub fn spent_lamports(sent: &[SentTransaction]) -> u64 {
-    let total: i128 = sent.iter().map(|tx| -tx.balance_deltas[0]).sum();
+pub fn spent_lamports(sent: &[PricedTransaction]) -> u64 {
+    let total: i128 = sent.iter().map(|tx| -tx.sent.balance_deltas[0]).sum();
     u64::try_from(total.max(0)).unwrap_or(u64::MAX)
 }
 
 fn check_spent(
-    sent: &[SentTransaction],
+    sent: &[PricedTransaction],
     max_spend: Option<u64>,
     after: &str,
 ) -> Result<(), String> {

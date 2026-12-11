@@ -26,6 +26,7 @@ fn args(rehearsal: bool, dry_run: bool, max_spend: Option<u64>) -> MajorsArgs {
         dry_run,
         rehearsal,
         max_spend_lamports: max_spend,
+        priority_fee_micro_lamports: 1_000,
     }
 }
 
@@ -105,7 +106,7 @@ fn a_dry_run_prints_the_plan_and_the_cost_and_sends_nothing() {
     let outcome = run(&rpc, &args(true, true, None), &publisher, true).unwrap();
     let plan = &outcome.output["plan"];
     assert_eq!(plan["register"], json!(["BTC/USD", "SOL/USD", "ETH/USD"]));
-    let each = feed_cost(&rpc).unwrap();
+    let each = feed_cost(&rpc, 1_000).unwrap();
     assert_eq!(plan["estimate_lamports"], json!(3 * each));
     assert_eq!(plan["pyth"].as_array().unwrap().len(), 3);
     assert!(outcome.deployment.is_none() && rpc.sent().is_empty());

@@ -6,19 +6,22 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use crate::pool_cli_args::flag_values;
+use crate::publish_args::DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS;
 
 /// The command's name on the keeper's command line.
 pub const MAJORS_COMMAND: &str = "register-mainnet-majors";
 /// Usage text for errors.
 pub const MAJORS_USAGE: &str = "register-mainnet-majors --url RPC --keypair FILE \
---max-spend-lamports N [--deployments FILE] [--dry-run] | --rehearsal --url http://127.0.0.1:PORT \
---keypair FILE --deployments FILE [--max-spend-lamports N] [--dry-run]";
+--max-spend-lamports N [--deployments FILE] [--priority-fee-micro-lamports 1000] [--dry-run] | \
+--rehearsal --url http://127.0.0.1:PORT --keypair FILE --deployments FILE \
+[--max-spend-lamports N] [--priority-fee-micro-lamports 1000] [--dry-run]";
 const MAINNET_DEPLOYMENTS: &str = "deployments/mainnet.json";
-const VALUE_FLAGS: [&str; 4] = [
+const VALUE_FLAGS: [&str; 5] = [
     "--url",
     "--keypair",
     "--deployments",
     "--max-spend-lamports",
+    "--priority-fee-micro-lamports",
 ];
 const SWITCHES: [&str; 2] = ["--dry-run", "--rehearsal"];
 
@@ -32,6 +35,8 @@ pub struct MajorsArgs {
     pub rehearsal: bool,
     /// Lamports the publisher may spend in this run; required outside a rehearsal.
     pub max_spend_lamports: Option<u64>,
+    /// Priority fee per compute unit, as `publish-mainnet-prices` takes it.
+    pub priority_fee_micro_lamports: u64,
 }
 
 /// `None` when `args` is another command; `env_url` stands in for a missing `--url`.
@@ -63,6 +68,7 @@ fn majors_args(rest: &[String], env_url: Option<String>) -> Result<MajorsArgs, S
         dry_run: switch("--dry-run"),
         rehearsal,
         max_spend_lamports: max_spend(&values, rehearsal)?,
+        priority_fee_micro_lamports: priority_fee(&values)?,
     })
 }
 
@@ -97,6 +103,18 @@ fn max_spend(values: &BTreeMap<String, String>, rehearsal: bool) -> Result<Optio
     text.parse::<u64>()
         .map(Some)
         .map_err(|_| format!("--max-spend-lamports got '{text}', expected a whole number"))
+}
+
+/// `--priority-fee-micro-lamports`, by default the publisher's.
+fn priority_fee(values: &BTreeMap<String, String>) -> Result<u64, String> {
+    let Some(text) = values.get("--priority-fee-micro-lamports") else {
+        return Ok(DEFAULT_PRIORITY_FEE_MICRO_LAMPORTS);
+    };
+    text.parse::<u64>().map_err(|_| {
+        format!(
+            "--priority-fee-micro-lamports got '{text}', expected micro-lamports per compute unit"
+        )
+    })
 }
 
 fn required<'a>(values: &'a BTreeMap<String, String>, flag: &str) -> Result<&'a str, String> {
@@ -140,6 +158,16 @@ mod tests {
         assert_eq!(rehearsal.max_spend_lamports, None);
         let shared = parsed("register-mainnet-majors --rehearsal --url u --keypair k").unwrap_err();
         assert!(shared.contains("needs --deployments"), "{shared}");
+    }
+
+    #[test]
+    fn the_priority_fee_defaults_to_the_publishers() {
+        let base = "register-mainnet-majors --url u --keypair k --max-spend-lamports 9";
+        assert_eq!(parsed(base).unwrap().priority_fee_micro_lamports, 1_000);
+        let set = parsed(&format!("{base} --priority-fee-micro-lamports 0")).unwrap();
+        assert_eq!(set.priority_fee_micro_lamports, 0);
+        let typo = parsed(&format!("{base} --priority-fee-micro-lamports 1k")).unwrap_err();
+        assert!(typo.contains("'1k'"), "{typo}");
     }
 
     #[test]

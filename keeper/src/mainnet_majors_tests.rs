@@ -87,10 +87,11 @@ fn an_existing_major_is_skipped_and_one_with_other_limits_refused() {
 }
 
 #[test]
-fn the_estimate_is_rent_plus_one_signature_and_the_budget_is_checked() {
+fn the_estimate_is_rent_plus_one_signature_and_its_largest_priority() {
     let rpc = FakeSolanaRpc::default();
     let rent = rpc.rent_minimum(8 + FeedConfig::INIT_SPACE).unwrap();
-    assert_eq!(feed_cost(&rpc), Ok(rent + 5_000));
+    assert_eq!(feed_cost(&rpc, 0), Ok(rent + 5_000));
+    assert_eq!(feed_cost(&rpc, 1_000), Ok(rent + 5_000 + 1_400));
     assert!(check_budget(100, Some(100), 100).is_ok());
     let ceiling = check_budget(101, Some(100), 1_000).unwrap_err();
     assert!(
@@ -105,15 +106,24 @@ fn the_estimate_is_rent_plus_one_signature_and_the_budget_is_checked() {
 fn registration_sends_one_transaction_per_feed_and_stops_above_the_ceiling() {
     let rpc = FakeSolanaRpc::default();
     rpc.set_fee_payer_cost(3_000_000);
+    rpc.set_simulation(Simulation {
+        compute_units: 30_000,
+        ..Default::default()
+    });
     let publisher = Keypair::new();
     let targets = major_targets(&publisher.pubkey());
     let sender = TransactionSender::new(&rpc, &NoWait, &publisher);
-    let sent = register_majors(&sender, &targets, Some(9_000_000)).unwrap();
+    let sent = register_majors(&sender, &rpc, &targets, Some(9_000_000), 1_000).unwrap();
+    assert!(sent.iter().all(|tx| tx.micro_lamports_per_unit == 1_000));
     assert_eq!((sent.len(), spent_lamports(&sent)), (3, 9_000_000));
     let other = FakeSolanaRpc::default();
     other.set_fee_payer_cost(3_000_000);
+    other.set_simulation(Simulation {
+        compute_units: 30_000,
+        ..Default::default()
+    });
     let sender = TransactionSender::new(&other, &NoWait, &publisher);
-    let stopped = register_majors(&sender, &targets, Some(5_000_000)).unwrap_err();
+    let stopped = register_majors(&sender, &other, &targets, Some(5_000_000), 0).unwrap_err();
     assert!(stopped.contains("after SOL/USD"), "{stopped}");
     assert_eq!(other.sent().len(), 2);
 }

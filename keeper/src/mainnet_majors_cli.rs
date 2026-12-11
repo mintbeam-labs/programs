@@ -12,7 +12,8 @@ use solana_signer::Signer;
 
 use crate::chain::clock::SysvarClock;
 use crate::chain::http_rpc::endpoint_label;
-use crate::chain::sender::{SentTransaction, TransactionSender};
+use crate::chain::priced_sender::PricedTransaction;
+use crate::chain::sender::TransactionSender;
 use crate::chain::{ChainClock, SolanaRpc, Waiter};
 use crate::deployment_file::{check_deployment_genesis, read_deployment, write_deployment};
 use crate::feeds_program::feeds_upgrade_authority;
@@ -137,7 +138,7 @@ fn plan_json(
         .map_err(|e| e.to_string())?;
     let pyth = pyth_json(rpc, now)?;
     let missing = missing_majors(rpc, targets)?;
-    let estimate = feed_cost(rpc)? * missing.len() as u64;
+    let estimate = feed_cost(rpc, args.priority_fee_micro_lamports)? * missing.len() as u64;
     let balance = balance_of(rpc, publisher)?;
     check_budget(estimate, args.max_spend_lamports, balance)?;
     let symbols = |list: &[MajorTarget]| list.iter().map(|t| t.asset.symbol).collect::<Vec<_>>();
@@ -176,7 +177,13 @@ fn send_missing(
 ) -> Result<Value, String> {
     let missing = missing_majors(rpc, targets)?;
     let sender = TransactionSender::new(rpc, waiter, publisher);
-    let sent = register_majors(&sender, &missing, args.max_spend_lamports)?;
+    let sent = register_majors(
+        &sender,
+        rpc,
+        &missing,
+        args.max_spend_lamports,
+        args.priority_fee_micro_lamports,
+    )?;
     let entries: Vec<Value> = missing
         .iter()
         .zip(&sent)
@@ -185,10 +192,13 @@ fn send_missing(
     Ok(json!({"transactions": entries, "spent_lamports": spent_lamports(&sent)}))
 }
 
-fn sent_json(target: &MajorTarget, sent: &SentTransaction) -> Value {
+fn sent_json(target: &MajorTarget, priced: &PricedTransaction) -> Value {
+    let sent = &priced.sent;
     json!({"symbol": target.asset.symbol, "feed": target.feed.to_string(),
         "signature": sent.signature, "fee": sent.fee, "compute_units": sent.compute_units,
-        "spent_lamports": -sent.balance_deltas[0]})
+        "compute_unit_limit": priced.compute_unit_limit,
+        "priority_fee_micro_lamports": priced.micro_lamports_per_unit,
+        "priority_lamports": priced.priority_lamports(), "spent_lamports": -sent.balance_deltas[0]})
 }
 
 /// [`register_mainnet_majors`] on the file named by `args`, written back unless a dry run.
