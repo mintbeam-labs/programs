@@ -45,9 +45,11 @@ A program that moves value on a feed price should:
 - require `feed.source.kind == PriceSourceKind::PythPull`;
 - check `publish_time` against its own bound when it needs a recent price.
 
-Mintbeam's own feeds are listed in the deployment file (`deployments/devnet.json`). There,
-`address` is what to pin, the limits are each entry's own, and every entry of `dex_feeds` is
-a DEX feed under limit 1.
+Mintbeam's own feeds are listed in the deployment files (`deployments/devnet.json`,
+`deployments/mainnet.json`). There, `address` is what to pin, the limits are each entry's own,
+and every entry of `dex_feeds` is a DEX feed under limit 1. On mainnet, `price_account` is the
+Pyth account a major is read through and `price_refresh` says who keeps it fresh
+([below](#publish-the-majors-prices-on-mainnet)).
 
 ## Run every test (one command)
 
@@ -160,11 +162,11 @@ layout changes, `find-pool`, unsigned registration transactions and the local fo
 |---|---|
 | `programs/mintbeam_feeds` | Feed registry, `QuoteDecoder` trait, Pyth pull decoder (and the mock decoder behind `mock-oracle`), boundary rule. |
 | `programs/mintbeam_predict` | Series, rounds, AMM adapter (`amm_adapter.rs`), outcome rules, `close_round`, `withdraw_creator_fees`, events (`events.rs`). |
-| `keeper/` | The keeper: `HermesClient` and `DemandClient` interfaces and their HTTP implementations, payload splitting, boundary pre-check, the round planner and its opening gate (demand, daily cap, balance floor). `examples/fetch_boundary.rs` is a manual live check (needs `PYTH_API_KEY`; never run by the tests). |
+| `keeper/` | The keeper: `HermesClient` and `DemandClient` interfaces and their HTTP implementations, payload splitting, boundary pre-check, the round planner and its opening gate (demand, daily cap, balance floor); the mainnet commands `register-mainnet-majors` and `publish-mainnet-prices`. `examples/fetch_boundary.rs` is a manual live check (needs `PYTH_API_KEY`; never run by the tests). |
 | `tests/` | Integration test crate: `src/` holds the harness and instruction builders (our programs, the AMM, the Pyth receiver and Wormhole), `tests/` the scenarios. |
 | `tests/mock_oracle` | Test double only: price accounts shaped like an oracle's, for the mock-price tests. Not in `Anchor.toml`, so `anchor build` and `anchor deploy` never touch it. |
 | `tests/fixtures/` | Throwaway key, local CLI config, dumped third-party binaries, and real Pyth updates and mainnet accounts in `pyth/` (see the READMEs). |
-| `scripts/` | `test.sh` (every test); `deploy-devnet.sh` and `deploy-mainnet.sh` (below) on the checks they share in `deploy_lib.sh`, with `solana-devnet.yml` and `solana-mainnet.yml` (the project-local CLI configs they pass with `-C`); `program_ids.py` (the id each cluster gets, checked inside a binary); `rehearse-mainnet.sh` and `fork_rehearsal.py` (the mainnet rehearsal on a local fork). |
+| `scripts/` | `test.sh` (every test); `deploy-devnet.sh` and `deploy-mainnet.sh` (below) on the checks they share in `deploy_lib.sh`, with `solana-devnet.yml` and `solana-mainnet.yml` (the project-local CLI configs they pass with `-C`); `program_ids.py` (the id each cluster gets, checked inside a binary); `rehearse-mainnet.sh` and `fork_rehearsal.py` (the mainnet rehearsal on a local fork), with `fake_hermes.py` (a named fake of Hermes serving the saved signed updates). |
 | `idls/pm_amm.json` | The pm-AMM's published IDL, used by `declare_program!`. |
 | `vendor/pm-amm`, `vendor/pyth-crosschain` | Third-party source at the commits read (see `vendor/README.md`). |
 
@@ -232,8 +234,10 @@ with the local build and prints the upgrade authority. Run again, it upgrades.
 genesis, that the key is the publisher and that Feeds is deployed under the owner's upgrade
 authority; reports each major's Pyth account (shard 0) against the feed limits (60 s age,
 50 bps confidence) by the cluster's clock, which does not stop registration; plans only the
-feeds that are missing (an existing one must match exactly); refuses an estimate (rent plus
-5,000 lamports per feed) above the ceiling or the balance; registers; simulates `read_price`
+feeds that are missing (an existing one must match exactly); refuses an estimate (rent, 5,000
+lamports and the priority fee at the largest compute budget, per feed) above the ceiling or
+the balance; sends each feed with a compute limit measured by simulation and
+`--priority-fee-micro-lamports` (default 1,000), both printed with its cost; registers; simulates `read_price`
 of each major against the deployed program; and writes `deployments/mainnet.json` (program,
 publisher, upgrade authority, feeds and the Pyth accounts they read). A second run sends
 nothing. Pyth updates the shard-0 accounts of some feeds far less often than others: a feed
@@ -246,7 +250,13 @@ reading mainnet accounts once and sending nothing to any public cluster:
 `scripts/rehearse-mainnet.sh --scratch <folder outside the repository> [--port <port>]`.
 Its reads pass when each price equals the account it was read through, or when a refusal is
 `StalePrice` from an account already past the feed's limit at the fork's clock: the public
-accounts are copied from mainnet and some are minutes old there.
+accounts are copied from mainnet and some are minutes old there. It then rehearses
+`publish-mainnet-prices` from a throwaway hot key: its refusals, a ceiling below one
+publication, and two publications of the saved signed updates of `tests/fixtures/pyth`
+served by `scripts/fake_hermes.py` (the fork's BTC/USD and ETH/USD accounts are aged to before
+them first; each account must then hold exactly the posted message). With `PYTH_API_KEY` in
+the environment it also publishes from Pyth's Hermes and reads the majors back; without it,
+it says that step was skipped.
 
 ### Program id per cluster
 
@@ -299,6 +309,104 @@ solana program show MintFARaAEAME7FFqPppEKENXmUgkr6SEFMDwnRaYDE --url <rpc>   # 
 
 The on-chain account is padded with zeros past the binary, hence `head -c`.
 
+## Publish the majors' prices on mainnet
+
+**For readers.** Each major in `deployments/mainnet.json` names its `price_account`: Pyth's
+push oracle account (shard 0) that Mintbeam's feed reads, and the one to pass to `read_price`.
+Its `price_refresh` says who rewrites it:
+
+- **BTC/USD and ETH/USD**: Mintbeam refreshes these two public price accounts about every
+  15 s, and a program that needs fresher passes its own verified update in the same
+  transaction. Each refresh is a fully verified update from Pyth's Hermes, posted while
+  `publish-mainnet-prices` runs.
+- **SOL/USD**: Pyth's sponsor rewrites it, about every 55 s (51 to 56 s in 16 mainnet samples
+  on 2026-12-10); Mintbeam posts it only once it is older than the feeds' 60 s limit.
+
+A program passes its own update either way: the push oracle's `update_price_feed` is
+permissionless (it writes only an update newer than the stored one), or the program posts
+with the receiver into its own account and passes that account to `read_price`. Nothing
+more is promised: if the publisher stops (its balance floor, its daily ceiling, its
+server), the accounts age, and past 60 s `read_price` refuses them as `StalePrice`.
+
+**The command**, from the keeper's `mainnet` build, with a separate hot key that holds little
+SOL:
+
+```sh
+cargo build -p mintbeam_keeper --release --features mainnet
+export SOLANA_RPC_URL=<mainnet rpc> PYTH_API_KEY=<hermes key>
+target/release/mintbeam-keeper publish-mainnet-prices --keypair <hot key file> \
+  --max-spend-lamports-per-day 100000000 --spend-ledger <file>
+```
+
+It checks mainnet's genesis (or a local fork with `--rehearsal`), the build, and the key: it
+refuses the owner's publisher `3JUPTgTa…` (the deploy payer), the upgrade authority `CJ841sEq…`
+and the publisher and upgrade authority `--deployments` names (default
+`deployments/mainnet.json`), so neither ever sits on a server. Then one tick per slot of
+`--every-secs` (default 15, at least 5), on a fixed grid. Each tick:
+
+1. reads the three accounts at the cluster's clock: BTC/USD and ETH/USD are due every tick,
+   SOL/USD only once older than 60 s;
+2. stops the command if the hot key holds less than `--balance-floor-lamports` (default
+   10,000,000);
+3. skips the tick (`capped`) if the fees of the last 24 h plus the most this publication can
+   cost would pass `--max-spend-lamports-per-day`; the fees are kept in `--spend-ledger` (one
+   JSON line each), so a restart does not reset them;
+4. asks Hermes for the latest signed updates of the due majors, and keeps those newer than
+   their account;
+5. sends two transactions, each signed by the hot key alone: the first closes the previous
+   publication's encoded VAA, creates this one at an address derived from the hot key
+   (`create_account_with_seed`, the two seeds alternate), writes it and verifies its
+   guardian signatures with Wormhole; the second posts each update through the push oracle
+   (which has the receiver store it, fully verified). Each has a compute limit of its
+   simulated units plus 10 % and 1,000, and `--priority-fee-micro-lamports` (default 1,000);
+6. prints one JSON line: the posts, each transaction (signature, fee, units, limit,
+   priority), `fee_lamports`, `rent_moved_lamports`, the fees of the last 24 h, the ceiling,
+   and `tick_ms`, the tick's duration.
+
+A publication still in flight when the next slot comes makes that slot pass unused (an
+`overrun` line says how many): publications never overlap or queue up. `--once` runs one
+tick. Other events print a line when they change: `idle`, `capped`, `nothing_newer`,
+`skipped` (Hermes or the RPC failed; the next tick tries again).
+
+**Cost**, measured with the real push oracle, receiver and Wormhole binaries
+(`tests/tests/push_oracle_publication.rs`): refreshing BTC/USD and ETH/USD takes two
+transactions of 85,789 and 93,399 compute units, 10,000 lamports in signatures and about 200
+in priority at the default; at 15 s, 5,760 publications a day cost about 58,800,000 lamports
+(0.059 SOL). A tick that also posts SOL/USD sends a third transaction, about 15,260 lamports
+in all; were the sponsor to stop, that is 88,000,000 a day. The ceiling above covers that case
+and the bound each tick reserves before it sends (44,800 lamports at most), so SOL/USD stays
+fresh without the publisher pausing. The hot key also
+keeps one encoded VAA's rent locked between publications, 1,199,950 lamports on mainnet,
+which returns when that VAA is closed; the price accounts exist already and cost no rent.
+
+**Demand** (optional): with `--demand-url`, it publishes only while the web app's demand
+answer lists the label `feeds` with `wantedUntilMs` in the future (`MINTBEAM_DEMAND_TOKEN` is
+sent as a bearer token). The app's endpoint lists only Play's series today
+(`<SYMBOL>/USD:<secs>`); it must add `"feeds": {"wantedUntilMs": <ms>}` to `series` while
+someone has Feeds open.
+
+**Container.** The same image, built with the keeper's `mainnet` feature:
+
+```sh
+docker build --build-arg KEEPER_FEATURES=mainnet -t mintbeam-publisher .
+docker run -d --restart on-failure -e SOLANA_RPC_URL -e PYTH_API_KEY \
+  -v /srv/publisher/hot.json:/run/publisher/hot.json:ro \
+  -v mintbeam-publisher-ledger:/home/nonroot mintbeam-publisher \
+  publish-mainnet-prices --keypair /run/publisher/hot.json \
+  --max-spend-lamports-per-day 100000000 --spend-ledger /home/nonroot/spend.jsonl \
+  --deployments /opt/mintbeam/deployments/mainnet.json
+```
+
+On Dokploy, a second application from this repository: build type Dockerfile, build argument
+`KEEPER_FEATURES=mainnet`; the command above after the image name as arguments; environment
+`SOLANA_RPC_URL` and `PYTH_API_KEY` (and `MINTBEAM_DEMAND_TOKEN` only with `--demand-url`); a
+file mount of the hot key at `/run/publisher/hot.json`, read-only, readable by uid 65532; and
+a volume mount at `/home/nonroot`, for the ledger. A new volume takes that folder's owner in
+the image, uid 65532, the user the image runs as; a bind mount must be a host folder that uid
+65532 can write. The command refuses to start on a ledger it cannot append to, before it
+sends anything. Without `KEEPER_FEATURES` the image is the devnet keeper's, built and run as
+before.
+
 ## Run the keeper
 
 ```sh
@@ -343,14 +451,22 @@ docker run -d --restart unless-stopped -e SOLANA_RPC_URL -e PYTH_API_KEY \
 
 ## Safety
 
-The tests run locally, and nothing reads `~/.config/solana`. Three commands write to a public
-cluster, and only when run without `--dry-run`:
+The tests run locally, and nothing reads `~/.config/solana`. Four commands write to a public
+cluster (the first three only when run without `--dry-run`):
 
 - `scripts/deploy-devnet.sh`: both programs, to devnet only (it refuses any other genesis);
 - `scripts/deploy-mainnet.sh`: `mintbeam_feeds` alone (its deploy, upgrades and the closing of
   its own upload buffer), to mainnet only, under a spending ceiling;
 - `mintbeam-keeper register-mainnet-majors`, from the keeper's `mainnet` build only: the three
-  majors' feed accounts under the publisher, to mainnet only, under a spending ceiling.
+  majors' feed accounts under the publisher, to mainnet only, under a spending ceiling;
+- `mintbeam-keeper publish-mainnet-prices`, from the keeper's `mainnet` build only, to mainnet
+  only, signed by a hot key that may be neither the publisher nor the upgrade authority, under
+  a daily ceiling and a balance floor. Before signing, it refuses any instruction outside four
+  programs: System (`create_account_with_seed` of its own encoded VAA), the Wormhole receiver
+  (`init`, `write`, `verify` and `close_encoded_vaa`), the Pyth push oracle
+  (`update_price_feed`) and ComputeBudget. It changes no Mintbeam account: only the hot key's
+  balance, its two encoded VAA addresses and the push oracle's shard-0 accounts of the majors,
+  which anyone may update with a newer verified price.
 
 Nothing else can write to mainnet: every other keeper command (`setup`, `run`, `register-dex`)
 refuses mainnet's genesis hash in every build, the keeper's `mainnet` build also refuses devnet
