@@ -6,6 +6,7 @@ import pathlib
 import tempfile
 import unittest
 
+import account_layouts as layouts
 import fake_accounts
 import fork_rehearsal
 import program_ids
@@ -140,6 +141,43 @@ class ClockAndReadTests(unittest.TestCase):
             output.write_text(json.dumps(self.output(None, STALE_REFUSAL)))
             printed = fork_rehearsal.run(["compare-reads", FORK, str(output)], self.fork_with(NOW - 67))
         self.assertIn("rightly", printed)
+
+
+class PublishedAccountTests(unittest.TestCase):
+    """age-accounts and check-posted, against FakeJsonRpc standing for the fork."""
+
+    SAVED = {"parsed": [{"price": {"price": "4656824955344", "publish_time": 1_796_591_400}}]}
+
+    def fork_holding(self, mantissa: int, publish_time: int) -> FakeJsonRpc:
+        raw = fake_accounts.price_update_bytes(mantissa, publish_time)
+        return FakeJsonRpc({PYTH: account(RECEIVER, raw)})
+
+    def test_an_aged_account_is_written_back_with_the_older_time_only(self) -> None:
+        fork = self.fork_holding(7, NOW)
+        length = len(fake_accounts.price_update_bytes(7, NOW))
+        lines = fork_rehearsal.age_accounts(fork, FORK, 1_796_591_000, [PYTH])
+        self.assertEqual(lines, [{"address": PYTH, "owner": RECEIVER, "bytes": length}])
+        written = next(params for _, method, params in fork.calls if method == "surfnet_setAccount")
+        stored = layouts.pyth_price(bytes.fromhex(written[1]["data"]))
+        self.assertEqual(stored, {"mantissa": 7, "publish_time": 1_796_591_000, "full": True})
+
+    def test_a_posted_account_must_hold_the_saved_price_and_time(self) -> None:
+        posted = self.fork_holding(4_656_824_955_344, 1_796_591_400)
+        lines = fork_rehearsal.check_posted(posted, FORK, {PYTH: self.SAVED})
+        self.assertIn("as posted", lines[0])
+        with self.assertRaisesRegex(RuntimeError, "expected the posted update"):
+            fork_rehearsal.check_posted(self.fork_holding(4_656_824_955_344, NOW), FORK, {PYTH: self.SAVED})
+
+    def test_check_posted_takes_address_equals_file_pairs(self) -> None:
+        with self.assertRaisesRegex(ValueError, "<address>=<saved update.json>"):
+            fork_rehearsal.posted_expectations([PYTH])
+        with tempfile.TemporaryDirectory() as folder:
+            saved = pathlib.Path(folder) / "btc.json"
+            saved.write_text(json.dumps(self.SAVED))
+            printed = fork_rehearsal.run(["check-posted", FORK, f"{PYTH}={saved}"],
+                                         self.fork_holding(4_656_824_955_344, 1_796_591_400))
+        self.assertIn(PYTH, printed)
+
 
 if __name__ == "__main__":
     unittest.main()

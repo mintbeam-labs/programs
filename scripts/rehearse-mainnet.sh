@@ -27,7 +27,15 @@
 #      the feed's limit at the fork's clock (a public account may turn stale mid-run);
 #   6. register-dex from an unprivileged visitor on a real PumpSwap pool, and read-dex;
 #   7. second deploy (an upgrade by the separate authority), second setup (nothing to do);
-#   8. the fork's mainnet.json and the cost table. The fork is stopped on exit.
+#   8. publish-mainnet-prices from a separate hot key: refusals (the publisher's or the
+#      upgrade authority's key, --hermes-url outside a rehearsal, the default build), a
+#      ceiling below one publication (nothing sent), then two publications of the saved
+#      signed updates (tests/fixtures/pyth) served by scripts/fake_hermes.py, the BTC/USD
+#      and ETH/USD accounts first aged to before them (the fork's clock cannot go back),
+#      each account checked to hold exactly the posted message, then setup again with each
+#      read compared as in 5. Without the Hermes key nothing else runs; with PYTH_API_KEY in
+#      the environment, one more publication from Pyth's Hermes, read back fresh;
+#   9. the fork's mainnet.json and the cost table. The fork is stopped on exit.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -38,6 +46,14 @@ readonly DEVNET_URL="https://api.devnet.solana.com"
 readonly AIRDROP_LAMPORTS=10000000000
 readonly RENT_SYSVAR="SysvarRent111111111111111111111111111111111"
 readonly PYTH_RECEIVER="rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ"
+# What the publisher posts through: the push oracle and the Wormhole receiver (with their
+# programdata), the receiver's config, treasury 0 and guardian set 1.
+readonly PUBLISH_ACCOUNTS="pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT HDwcJBJXjL9FpJ7UBsYBtaDjsBUhuLCUYoz3zr8SWWaQ DaWUKXCyXsnzcvLUyeJRWou8KTn7XtadgTsdhJ6RHS7b 8hQfT7SVhkCrzUSgBq6u2wYEt1sH3xmofZ5ss3YaydZW 8d9szTd157GKCLcxBqiLUgB7mek3v65rbsy2ErRyjwQ5"
+readonly BTC_PUSH_ACCOUNT="4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo"
+readonly ETH_PUSH_ACCOUNT="42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
+# The saved signed updates' publish time, and the daily ceiling of the rehearsal publisher.
+readonly SAVED_PUBLISH_TIME=1796591400
+readonly PUBLISH_CEILING=1000000
 # Shard-zero Pyth push accounts of BTC/USD, SOL/USD and ETH/USD.
 readonly PYTH_MAJORS="4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo 7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE 42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC"
 # The visitor's pool: Lucy's canonical PumpSwap pool, its mints and vaults (tests/fixtures/dex).
@@ -48,12 +64,14 @@ readonly LUCY_ACCOUNTS="$LUCY_POOL $LUCY_MINT So11111111111111111111111111111111
 readonly LUCY_FLOOR=1000000000
 readonly DEPLOY_CEILING=1000000000
 readonly MAJORS_CEILING=10000000
-readonly KEY_NAMES="payer upgrade-authority other-authority visitor program-standin"
+readonly KEY_NAMES="payer upgrade-authority other-authority visitor program-standin hot"
 
 SCRATCH=""
 PORT=28899
 FORK=""
 FORK_PID=""
+HERMES=""
+HERMES_PID=""
 STEP=0
 
 die() {
@@ -145,12 +163,12 @@ fork_answers() {
 start_fork() {
     local name flags=()
     check_port_free
-    for name in payer visitor other-authority; do flags+=(--airdrop-keypair-path "$(key "$name")"); done
+    for name in payer visitor other-authority hot; do flags+=(--airdrop-keypair-path "$(key "$name")"); done
     surfpool start --offline --port "$PORT" --ws-port $((PORT + 1)) --no-tui --no-studio --no-deploy \
         --db ":memory:" --log-path "$SCRATCH/fork-logs" --genesis-hash "$FORK_GENESIS" \
         "${flags[@]}" --airdrop-amount "$AIRDROP_LAMPORTS" >"$SCRATCH/fork.out" 2>&1 &
     FORK_PID=$!
-    trap stop_fork EXIT
+    trap stop_all EXIT
     wait_for_fork
     echo "fork:     $FORK (surfpool pid $FORK_PID, genesis $FORK_GENESIS)"
 }
@@ -173,6 +191,27 @@ stop_fork() {
     FORK_PID=""
 }
 
+stop_all() {
+    [ -z "$HERMES_PID" ] || kill "$HERMES_PID" 2>/dev/null || true
+    stop_fork
+}
+
+# scripts/fake_hermes.py on the port after the fork's websocket, serving the saved updates.
+start_hermes() {
+    local attempt
+    HERMES="http://127.0.0.1:$((PORT + 2))"
+    python3 "$ROOT/scripts/fake_hermes.py" $((PORT + 2)) "$ROOT"/tests/fixtures/pyth/{btc,sol,eth}_usd_$SAVED_PUBLISH_TIME.json \
+        >"$SCRATCH/hermes.out" 2>&1 &
+    HERMES_PID=$!
+    for attempt in $(seq 1 40); do
+        kill -0 "$HERMES_PID" 2>/dev/null || die "the fake Hermes exited, log in $SCRATCH/hermes.out"
+        [ "$(curl -s -o /dev/null -w '%{http_code}' "$HERMES/v2/updates/price/latest")" = 404 ] && break
+        sleep 0.25
+    done
+    [ "$attempt" -lt 40 ] || die "the fake Hermes did not answer at $HERMES"
+    echo "hermes:   $HERMES (fake, saved updates of $SAVED_PUBLISH_TIME)"
+}
+
 seed() {
     # shellcheck disable=SC2086  # address lists without spaces inside
     python3 "$ROOT/scripts/fork_rehearsal.py" seed "$FORK" "$MAINNET_READ_URL" "$@"
@@ -191,7 +230,7 @@ lamports_of() {
 }
 
 balances() {
-    echo "$(lamports_of payer) $(lamports_of upgrade-authority) $(lamports_of visitor)"
+    echo "$(lamports_of payer) $(lamports_of upgrade-authority) $(lamports_of visitor) $(lamports_of hot)"
 }
 
 # Run a step, print its command and output, record what payer, authority and visitor spent.
@@ -227,8 +266,9 @@ record_cost() {
     local label="$1" before after
     read -r -a before <<<"$2"
     read -r -a after <<<"$3"
-    printf '%s\t%s\t%s\t%s\n' "$label" $((before[0] - after[0])) $((before[1] - after[1])) $((before[2] - after[2])) >>"$SCRATCH/costs.tsv"
-    echo "cost:     payer $((before[0] - after[0])), upgrade authority $((before[1] - after[1])), visitor $((before[2] - after[2])) lamports"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$label" $((before[0] - after[0])) $((before[1] - after[1])) $((before[2] - after[2])) \
+        $((before[3] - after[3])) >>"$SCRATCH/costs.tsv"
+    echo "cost:     payer $((before[0] - after[0])), upgrade authority $((before[1] - after[1])), visitor $((before[2] - after[2])), hot key $((before[3] - after[3])) lamports"
 }
 
 # Commands as printed: the scratch folder shortened, so nothing machine-specific shows.
@@ -253,6 +293,18 @@ rehearsal_majors() {
     majors mainnet --rehearsal --url "$FORK" --keypair "$(key payer)" --deployments "$SCRATCH/mainnet.json" "$@"
 }
 
+# The publisher on the fork, without the Hermes key: a step that uses Pyth's Hermes passes
+# no --hermes-url and runs only when PYTH_API_KEY is set (publish_live).
+publisher() {
+    env -u PYTH_API_KEY "$SCRATCH/keeper-$1" publish-mainnet-prices --rehearsal --url "$FORK" \
+        --deployments "$SCRATCH/mainnet.json" --once "${@:2}"
+}
+
+# A step's printed JSON line must report `event`.
+expect_event() {
+    grep -q "\"event\":\"$1\"" "$SCRATCH/logs/$STEP.out" || die "step $STEP printed no $1 event"
+}
+
 # The deploy script's own binary check on a wrong build, in a fresh shell of its own.
 mock_oracle_id() {
     python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import program_ids; print(program_ids.mock_oracle_id())' \
@@ -272,7 +324,8 @@ prepare() {
     build_tools
     start_fork
     # shellcheck disable=SC2086
-    seed "$RENT_SYSVAR" "$PYTH_RECEIVER" $PYTH_MAJORS $LUCY_ACCOUNTS
+    seed "$RENT_SYSVAR" "$PYTH_RECEIVER" $PYTH_MAJORS $LUCY_ACCOUNTS $PUBLISH_ACCOUNTS
+    start_hermes
     : >"$SCRATCH/costs.tsv"
 }
 
@@ -309,10 +362,60 @@ visitor_and_reruns() {
     step "second register-mainnet-majors" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
 }
 
+publisher_refusals() {
+    refused "publisher key = the deploy payer" "deployments file's publisher" \
+        publisher mainnet --keypair "$(key payer)" --max-spend-lamports-per-day "$PUBLISH_CEILING" --hermes-url "$HERMES"
+    refused "publisher key = the upgrade authority" "deployments file's upgrade authority" \
+        publisher mainnet --keypair "$(key upgrade-authority)" --max-spend-lamports-per-day "$PUBLISH_CEILING" --hermes-url "$HERMES"
+    refused "--hermes-url outside a rehearsal" "--hermes-url needs --rehearsal" "$SCRATCH/keeper-mainnet" \
+        publish-mainnet-prices --url "$FORK" --keypair "$(key hot)" --max-spend-lamports-per-day 1 \
+        --spend-ledger "$SCRATCH/ledger.jsonl" --hermes-url "$HERMES"
+    refused "default keeper build (publisher)" "needs the keeper's mainnet build" \
+        publisher default --keypair "$(key hot)" --max-spend-lamports-per-day "$PUBLISH_CEILING" --hermes-url "$HERMES"
+    step "publish-mainnet-prices, ceiling below one publication" \
+        publisher mainnet --keypair "$(key hot)" --max-spend-lamports-per-day 1 --hermes-url "$HERMES"
+    expect_event capped
+}
+
+# Ages BTC/USD and ETH/USD to before the saved updates, publishes them, checks the accounts.
+publish_saved() {
+    python3 "$ROOT/scripts/fork_rehearsal.py" age-accounts "$FORK" $((SAVED_PUBLISH_TIME - 600)) \
+        "$BTC_PUSH_ACCOUNT" "$ETH_PUSH_ACCOUNT" >/dev/null
+    step "$1" publisher mainnet --keypair "$(key hot)" --max-spend-lamports-per-day "$PUBLISH_CEILING" --hermes-url "$HERMES"
+    expect_event published
+    python3 "$ROOT/scripts/fork_rehearsal.py" check-posted "$FORK" \
+        "$BTC_PUSH_ACCOUNT=$ROOT/tests/fixtures/pyth/btc_usd_$SAVED_PUBLISH_TIME.json" \
+        "$ETH_PUSH_ACCOUNT=$ROOT/tests/fixtures/pyth/eth_usd_$SAVED_PUBLISH_TIME.json"
+}
+
+# Pyth's Hermes needs the key; without it this says so and moves on.
+publish_live() {
+    if [ -z "${PYTH_API_KEY:-}" ]; then
+        printf '\n== skipped: publish-mainnet-prices from Pyth'"'"'s Hermes (PYTH_API_KEY is not set)\n'
+        return 0
+    fi
+    refresh_prices
+    step "publish-mainnet-prices from Hermes" "$SCRATCH/keeper-mainnet" publish-mainnet-prices --rehearsal \
+        --url "$FORK" --deployments "$SCRATCH/mainnet.json" --once --keypair "$(key hot)" \
+        --max-spend-lamports-per-day "$PUBLISH_CEILING"
+    expect_event published
+    step "register-mainnet-majors after a Hermes publication" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
+    python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$FORK" "$SCRATCH/logs/$STEP.out"
+}
+
+publish_prices() {
+    publisher_refusals
+    publish_saved "publish-mainnet-prices, saved updates (first: an encoded VAA's rent is locked)"
+    publish_saved "publish-mainnet-prices, saved updates (second: the VAA rotates, fees only)"
+    step "register-mainnet-majors after publishing" rehearsal_majors --max-spend-lamports "$MAJORS_CEILING"
+    python3 "$ROOT/scripts/fork_rehearsal.py" compare-reads "$FORK" "$SCRATCH/logs/$STEP.out"
+    publish_live
+}
+
 report() {
     printf '\n== the fork'"'"'s mainnet.json\n'
     sed "s|$SCRATCH|<scratch>|g" "$SCRATCH/mainnet.json"
-    printf '\n== lamports spent per step (payer, upgrade authority, visitor)\n'
+    printf '\n== lamports spent per step (payer, upgrade authority, visitor, hot key)\n'
     column -t -s "$(printf '\t')" "$SCRATCH/costs.tsv"
 }
 
@@ -323,6 +426,7 @@ main() {
     refusals_before_deploy
     deploy_and_register
     visitor_and_reruns
+    publish_prices
     report
 }
 

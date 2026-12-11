@@ -11,6 +11,8 @@ Usage: python3 scripts/fork_rehearsal.py stand-in-source <lib.rs> <stand-in id>
        python3 scripts/fork_rehearsal.py seed <fork url> <mainnet url> <address>...
        python3 scripts/fork_rehearsal.py sync-clock <fork url>
        python3 scripts/fork_rehearsal.py compare-reads <fork url> <register-mainnet-majors output.json>
+       python3 scripts/fork_rehearsal.py age-accounts <fork url> <publish time> <address>...
+       python3 scripts/fork_rehearsal.py check-posted <fork url> <address>=<saved update.json>...
 """
 
 import base64
@@ -183,6 +185,50 @@ def refusal_checked(symbol: str, refusal: str, stale: bool, measured: str) -> st
     return f"{symbol}: refused as {STALE_PRICE}, rightly: {measured}"
 
 
+def age_accounts(rpc: JsonRpc, fork: str, publish_time: int, addresses: list[str]) -> list[dict]:
+    """Move the stored update of each Pyth account on the fork back to `publish_time`, so
+    an older saved update is newer than it: surfpool's clock cannot go back to the saved
+    updates, and the push oracle writes only a newer one.
+
+    Example: age_accounts(http_json_rpc, fork, 1_796_591_000, [btc_account, eth_account]).
+    """
+    accounts = fetch_accounts(rpc, fork, addresses)
+    for account in accounts.values():
+        raw = layouts.with_publish_time(base64.b64decode(account["data"][0]), publish_time)
+        account["data"] = [base64.b64encode(raw).decode(), "base64"]
+    return [set_account(rpc, fork, address, account) for address, account in accounts.items()]
+
+
+def check_posted(rpc: JsonRpc, fork: str, expected: dict[str, dict]) -> list[str]:
+    """Each account against the saved Hermes update posted into it: the same price and
+    publish time, fully verified. Refuses any difference.
+
+    Example: check_posted(http_json_rpc, fork, {btc_account: saved_btc_body}).
+    """
+    accounts = fetch_accounts(rpc, fork, list(expected))
+    lines = []
+    for address, body in expected.items():
+        stored = layouts.pyth_price(base64.b64decode(accounts[address]["data"][0]))
+        parsed = body["parsed"][0]
+        wanted = {"mantissa": int(parsed["price"]["price"]), "publish_time": parsed["price"]["publish_time"],
+                  "full": True}
+        if stored != wanted:
+            raise RuntimeError(f"{address} holds {stored}, expected the posted update {wanted}")
+        lines.append(f"{address}: price {stored['mantissa']} at {stored['publish_time']}, Full, as posted")
+    return lines
+
+
+def posted_expectations(pairs: list[str]) -> dict[str, dict]:
+    """`address=saved.json` arguments as {address: saved body}.
+
+    Example: posted_expectations(["4cSM…=tests/fixtures/pyth/btc_usd_1796591400.json"]).
+    """
+    if not all("=" in pair for pair in pairs):
+        raise ValueError(f"arguments {pairs}, expected <address>=<saved update.json> each")
+    split = (pair.split("=", 1) for pair in pairs)
+    return {address: json.loads(pathlib.Path(saved).read_text()) for address, saved in split}
+
+
 def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
     """The command line; example: run(["sync-clock", "http://127.0.0.1:28899"])."""
     command, *rest = arguments or [""]
@@ -196,6 +242,11 @@ def run(arguments: list[str], rpc: JsonRpc = http_json_rpc) -> str:
     if command == "compare-reads" and len(rest) == 2:
         output = json.loads(pathlib.Path(rest[1]).read_text())
         return "\n".join(compare_reads(rpc, rest[0], output))
+    if command == "age-accounts" and len(rest) >= 3:
+        lines = age_accounts(rpc, rest[0], int(rest[1]), rest[2:])
+        return "\n".join(json.dumps(line) for line in lines)
+    if command == "check-posted" and len(rest) >= 2:
+        return "\n".join(check_posted(rpc, rest[0], posted_expectations(rest[1:])))
     raise ValueError(f"arguments {arguments}, expected {USAGE}")
 
 

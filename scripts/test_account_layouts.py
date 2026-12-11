@@ -20,6 +20,14 @@ class AccountLayoutTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "tag 7, expected 0"):
             layouts.pyth_price(fake_accounts.price_update_bytes(1, 2, b"\x07"))
 
+    def test_an_aged_update_keeps_its_price_and_its_length(self) -> None:
+        for level in (b"\x01", b"\x00\x03"):
+            raw = fake_accounts.price_update_bytes(42, 1_796_927_161, level)
+            aged = layouts.with_publish_time(raw, 1_796_591_000)
+            self.assertEqual(len(aged), len(raw))
+            self.assertEqual(layouts.pyth_price(aged)["publish_time"], 1_796_591_000)
+            self.assertEqual(layouts.pyth_price(aged)["mantissa"], 42)
+
     def test_a_feed_config_gives_its_age_limit(self) -> None:
         self.assertEqual(layouts.feed_max_price_age(fake_accounts.feed_config_bytes(60)), 60)
 

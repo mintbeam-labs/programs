@@ -51,3 +51,16 @@ def feed_max_price_age(raw: bytes) -> int:
     Example: feed_max_price_age(accounts[read["feed"]]) == 60 for a major.
     """
     return struct.unpack_from("<I", raw, FEED_MAX_PRICE_AGE)[0]
+
+
+def with_publish_time(raw: bytes, publish_time: int) -> bytes:
+    """A copy of a `PriceUpdateV2` account's bytes whose message has `publish_time`; the
+    length is kept, since the receiver refuses an account of another size.
+
+    Example: with_publish_time(raw, 1_796_591_000) ages an account the rehearsal reposts.
+    """
+    level = raw[DISCRIMINATOR + PUBKEY]
+    if level not in LEVEL_WIDTHS:
+        raise ValueError(f"verification level tag {level}, expected 0 (Partial) or 1 (Full)")
+    at = DISCRIMINATOR + PUBKEY + LEVEL_WIDTHS[level] + MESSAGE_PUBLISH_TIME
+    return raw[:at] + struct.pack("<q", publish_time) + raw[at + 8:]
