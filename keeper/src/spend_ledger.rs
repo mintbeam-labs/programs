@@ -24,6 +24,12 @@ pub trait LedgerStore {
     ///
     /// Example: `store.append(r#"{"unix_ms":1,"lamports":5000}"#)?;`
     fn append(&self, line: &str) -> Result<(), String>;
+    /// Fails unless lines can be appended. Checked at load, before anything is spent: a
+    /// publication whose fees cannot be recorded would escape the daily cap, and under a
+    /// restart policy each restart would publish once more, unrecorded.
+    ///
+    /// Example: `store.check_appendable()?;`
+    fn check_appendable(&self) -> Result<(), String>;
 }
 
 /// A ledger file; a missing file is an empty ledger.
@@ -35,6 +41,15 @@ impl FileLedgerStore {
     /// Example: `FileLedgerStore::new(PathBuf::from("/state/spend.jsonl"))`.
     pub fn new(path: PathBuf) -> Self {
         FileLedgerStore { path }
+    }
+
+    fn open_to_append(&self) -> Result<std::fs::File, String> {
+        let path = self.path.display();
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .map_err(|e| format!("opening {path} to append: {e}; expected a file in a folder the publisher's user can write"))
     }
 }
 
@@ -48,12 +63,12 @@ impl LedgerStore for FileLedgerStore {
     }
 
     fn append(&self, line: &str) -> Result<(), String> {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|e| format!("opening {}: {e}", self.path.display()))?;
+        let mut file = self.open_to_append()?;
         writeln!(file, "{line}").map_err(|e| format!("writing {}: {e}", self.path.display()))
+    }
+
+    fn check_appendable(&self) -> Result<(), String> {
+        self.open_to_append().map(|_| ())
     }
 }
 
@@ -72,6 +87,10 @@ impl LedgerStore for MemoryLedgerStore {
         self.lines.borrow_mut().push_str(&format!("{line}\n"));
         Ok(())
     }
+
+    fn check_appendable(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Spending entries of the last day, backed by a store.
@@ -85,6 +104,7 @@ impl<'a> SpendLedger<'a> {
     ///
     /// Example: `let ledger = SpendLedger::load(&FileLedgerStore::new(path))?;`
     pub fn load(store: &'a dyn LedgerStore) -> Result<Self, String> {
+        store.check_appendable()?;
         let text = store.read_lines()?;
         let entries = text
             .lines()
@@ -176,5 +196,21 @@ mod tests {
         store.append("two").unwrap();
         assert_eq!(store.read_lines().unwrap(), "one\ntwo\n");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_ledger_that_cannot_be_written_refuses_to_load() {
+        let missing =
+            std::env::temp_dir().join(format!("spend-ledger-absent-{}", std::process::id()));
+        let store = FileLedgerStore::new(missing.join("spend.jsonl"));
+        let error = SpendLedger::load(&store).err().unwrap();
+        assert!(
+            error.contains("spend.jsonl") && error.contains("expected a file in a folder"),
+            "{error}"
+        );
+        assert!(
+            !missing.exists(),
+            "nothing is created outside the given folder"
+        );
     }
 }
