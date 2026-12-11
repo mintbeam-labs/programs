@@ -43,6 +43,7 @@ use mintbeam_keeper::round_snapshot::SnapshotReader;
 use mintbeam_keeper::round_transactions::SeriesContext;
 use mintbeam_keeper::setup_runner::run_setup;
 use mintbeam_keeper::spend_ledger::{FileLedgerStore, LedgerStore, MemoryLedgerStore, SpendLedger};
+use mintbeam_keeper::vaa_rotation::publication_vaa_addresses;
 use mintbeam_keeper::wall_clock::{SystemWallClock, WallClock};
 use serde_json::Value;
 use solana_keypair::Keypair;
@@ -185,14 +186,14 @@ fn publisher_hermes(args: &PublishArgs) -> Result<HttpHermesClient, String> {
 
 fn print_publish_settings(args: &PublishArgs, cluster: &str, hot: &Pubkey, ledger: &SpendLedger) {
     let spent = ledger.spent_in_day(SystemWallClock.unix_ms());
+    let [vaa_a, vaa_b] = publication_vaa_addresses(hot);
     eprintln!("cluster:  {} ({cluster})", endpoint_label(&args.url));
     eprintln!("hot key:  {hot}");
+    eprintln!("vaas:     {vaa_a} {vaa_b} (its encoded VAA addresses, in turn)");
     eprintln!(
         "bounds:   {spent} of {} lamports spent in the last 24 h ({}), balance floor {} lamports",
         args.max_spend_lamports_per_day,
-        args.spend_ledger
-            .as_ref()
-            .map_or("in memory".to_string(), |path| path.display().to_string()),
+        ledger_label(args),
         args.balance_floor_lamports
     );
     eprintln!(
@@ -203,6 +204,12 @@ fn print_publish_settings(args: &PublishArgs, cluster: &str, hot: &Pubkey, ledge
             .as_deref()
             .map_or(HERMES_PUBLIC_BASE.to_string(), endpoint_label)
     );
+}
+
+/// Where the spend ledger lives, as the settings lines show it.
+fn ledger_label(args: &PublishArgs) -> String {
+    let path = args.spend_ledger.as_ref();
+    path.map_or("in memory".to_string(), |path| path.display().to_string())
 }
 
 /// `register-dex` signs and sends; `read-dex` only simulates. One JSON object on stdout.
