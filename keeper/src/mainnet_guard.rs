@@ -1,7 +1,9 @@
-//! The keeper's only path that writes to mainnet: `register-mainnet-majors`, from the
-//! keeper's `mainnet` build, signed by the owner's publisher key, under a program whose
-//! upgrade authority is the owner's. A rehearsal targets a local fork with throwaway keys.
-//! Everything else stays behind `crate::cluster_guard`, which refuses mainnet always.
+//! The keeper's only paths that write to mainnet, both from its `mainnet` build:
+//! `register-mainnet-majors`, signed by the owner's publisher key under a program whose
+//! upgrade authority is the owner's, and `publish-mainnet-prices` (`crate::publish_guard`),
+//! signed by a separate hot key that posts Pyth updates only. A rehearsal targets a local
+//! fork with throwaway keys. Everything else stays behind `crate::cluster_guard`, which
+//! refuses mainnet always.
 
 use anchor_lang::prelude::Pubkey;
 
@@ -32,15 +34,15 @@ impl MajorsCluster {
     }
 }
 
-/// Refuse a keeper built without its `mainnet` feature: its Feeds id is devnet's.
+/// Refuse `command` from a keeper built without its `mainnet` feature: its Feeds id is devnet's.
 ///
-/// Example: `check_majors_build(cfg!(feature = "mainnet"))?`.
-pub fn check_majors_build(mainnet_build: bool) -> Result<(), String> {
+/// Example: `check_mainnet_build("register-mainnet-majors", cfg!(feature = "mainnet"))?`.
+pub fn check_mainnet_build(command: &str, mainnet_build: bool) -> Result<(), String> {
     if mainnet_build {
         return Ok(());
     }
     Err(format!(
-        "register-mainnet-majors needs the keeper's mainnet build (cargo build -p \
+        "{command} needs the keeper's mainnet build (cargo build -p \
          mintbeam_keeper --release --features mainnet); this build answers to Feeds {}",
         mintbeam_feeds::ID
     ))
@@ -156,10 +158,13 @@ mod tests {
 
     #[test]
     fn only_the_mainnet_build_runs_the_command() {
-        assert!(check_majors_build(true).is_ok());
-        assert!(check_majors_build(false)
-            .unwrap_err()
-            .contains("--features mainnet"));
+        assert!(check_mainnet_build("register-mainnet-majors", true).is_ok());
+        let refused = check_mainnet_build("publish-mainnet-prices", false).unwrap_err();
+        assert!(refused.contains("--features mainnet"), "{refused}");
+        assert!(
+            refused.starts_with("publish-mainnet-prices needs"),
+            "{refused}"
+        );
     }
 
     #[test]

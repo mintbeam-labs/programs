@@ -112,7 +112,7 @@ pub fn check_target(
     publisher: &Pubkey,
     mainnet_build: bool,
 ) -> Result<CheckedTarget, String> {
-    check_majors_build(mainnet_build)?;
+    check_mainnet_build(crate::mainnet_majors_args::MAJORS_COMMAND, mainnet_build)?;
     let genesis_hash = rpc.genesis_hash().map_err(|e| e.to_string())?;
     let cluster = check_majors_cluster(&args.url, &genesis_hash, args.rehearsal)?;
     check_publisher(cluster, publisher)?;
@@ -155,7 +155,10 @@ fn pyth_json(rpc: &dyn SolanaRpc, now: i64) -> Result<Vec<Value>, String> {
         .collect()
 }
 
-fn balance_of(rpc: &dyn SolanaRpc, key: &Pubkey) -> Result<u64, String> {
+/// Lamports `key` holds (0 when it does not exist).
+///
+/// Example: `balance_of(&rpc, &publisher.pubkey())? >= floor`.
+pub fn balance_of(rpc: &dyn SolanaRpc, key: &Pubkey) -> Result<u64, String> {
     let found = rpc.accounts(&[*key]).map_err(|e| e.to_string())?;
     Ok(found
         .into_iter()

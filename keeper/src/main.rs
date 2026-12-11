@@ -1,4 +1,4 @@
-//! `mintbeam-keeper setup|run|register-mainnet-majors|...`: wiring only. Every decision lives in the library and is
+//! `mintbeam-keeper setup|run|register-mainnet-majors|publish-mainnet-prices|...`: wiring only. Every decision lives in the library and is
 //! unit tested there. JSON action lines go to stdout; plain progress text to stderr.
 
 use std::path::{Path, PathBuf};
@@ -31,13 +31,18 @@ use mintbeam_keeper::mainnet_majors_cli::run_mainnet_majors;
 use mintbeam_keeper::open_control::OpenControl;
 use mintbeam_keeper::open_gate::SpendingBounds;
 use mintbeam_keeper::open_ledger::{opened_round_starts, OpenLedger};
+use mintbeam_keeper::publish_args::{parse_publish_args, PublishArgs};
+use mintbeam_keeper::publish_cli::run_publisher;
+use mintbeam_keeper::publish_guard::check_publish_target;
+use mintbeam_keeper::publish_tick::{TickDeps, FEEDS_DEMAND_LABEL};
 use mintbeam_keeper::round_executor::RoundExecutor;
 use mintbeam_keeper::round_planner::PlanLimits;
 use mintbeam_keeper::round_runner::RoundRunner;
 use mintbeam_keeper::round_snapshot::SnapshotReader;
 use mintbeam_keeper::round_transactions::SeriesContext;
 use mintbeam_keeper::setup_runner::run_setup;
-use mintbeam_keeper::wall_clock::SystemWallClock;
+use mintbeam_keeper::spend_ledger::{FileLedgerStore, LedgerStore, MemoryLedgerStore, SpendLedger};
+use mintbeam_keeper::wall_clock::{SystemWallClock, WallClock};
 use serde_json::Value;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
@@ -54,7 +59,7 @@ fn main() -> ExitCode {
 }
 
 fn keeper_main(raw: &[String]) -> Result<(), String> {
-    if run_majors_cli(raw)? || run_dex_cli(raw)? || run_pool_cli(raw)? {
+    if run_majors_cli(raw)? || run_publish_cli(raw)? || run_dex_cli(raw)? || run_pool_cli(raw)? {
         return Ok(());
     }
     let args = parse_args_with_env_url(raw, std::env::var(RPC_URL_VAR).ok())?;
@@ -89,6 +94,98 @@ fn run_majors_cli(raw: &[String]) -> Result<bool, String> {
         serde_json::to_string_pretty(&output).expect("JSON output")
     );
     Ok(true)
+}
+
+/// `publish-mainnet-prices` (the keeper's `mainnet` build only): keeps the majors' public
+/// Pyth accounts fresh with a separate hot key. JSON lines on stdout; settings on stderr.
+fn run_publish_cli(raw: &[String]) -> Result<bool, String> {
+    let Some(args) = parse_publish_args(raw, std::env::var(RPC_URL_VAR).ok())? else {
+        return Ok(false);
+    };
+    let hot = load_keypair(&args.keypair)?;
+    let rpc = HttpSolanaRpc::new(&args.url);
+    let genesis = rpc.genesis_hash().map_err(|e| e.to_string())?;
+    let deployment = publisher_deployment(&args, &genesis)?;
+    let mainnet_build = cfg!(feature = "mainnet");
+    let cluster = check_publish_target(
+        &args,
+        &genesis,
+        &hot.pubkey(),
+        mainnet_build,
+        deployment.as_ref(),
+    )?;
+    let hermes = publisher_hermes(&args)?;
+    let demand = args.demand_url.as_deref().map(demand_client);
+    let wall = SystemWallClock;
+    let poller = demand
+        .as_ref()
+        .map(|client| DemandPoller::new(client, &wall, FEEDS_DEMAND_LABEL));
+    let (file_store, memory_store) = (
+        args.spend_ledger.clone().map(FileLedgerStore::new),
+        MemoryLedgerStore::default(),
+    );
+    let store: &dyn LedgerStore = file_store.as_ref().map_or(&memory_store, |file| file);
+    let ledger = SpendLedger::load(store)?;
+    print_publish_settings(
+        &args,
+        cluster.name(),
+        &hot.pubkey(),
+        ledger.spent_in_day(wall.unix_ms()),
+    );
+    let sender = TransactionSender::new(&rpc, &ThreadWaiter, &hot);
+    let deps = TickDeps {
+        rpc: &rpc,
+        sender: &sender,
+        publisher: &hot,
+        hermes: &hermes,
+        demand: poller.as_ref(),
+        ledger: &ledger,
+        wall: &wall,
+    };
+    run_publisher(&deps, &args, &ThreadWaiter, &mut |line| println!("{line}"))?;
+    Ok(true)
+}
+
+/// The deployments file, when there is one, checked to describe the RPC's cluster.
+fn publisher_deployment(args: &PublishArgs, genesis: &str) -> Result<Option<Value>, String> {
+    if !args.deployments.exists() {
+        return Ok(None);
+    }
+    let content = read_deployment(&args.deployments)?;
+    check_deployment_genesis(&content, genesis, &args.deployments)?;
+    Ok(Some(content))
+}
+
+/// Pyth's Hermes with the key from the environment, or a rehearsal's stand-in with no key.
+fn publisher_hermes(args: &PublishArgs) -> Result<HttpHermesClient, String> {
+    match &args.hermes_url {
+        Some(url) => Ok(HttpHermesClient::without_key(url)),
+        None => Ok(HttpHermesClient::new(
+            HERMES_PUBLIC_BASE,
+            ApiKey::new(hermes_key()?),
+        )),
+    }
+}
+
+fn print_publish_settings(args: &PublishArgs, cluster: &str, hot: &Pubkey, spent: u64) {
+    eprintln!("cluster:  {} ({cluster})", endpoint_label(&args.url));
+    eprintln!("hot key:  {hot}");
+    eprintln!(
+        "bounds:   {spent} of {} lamports spent in the last 24 h ({}), balance floor {} lamports",
+        args.max_spend_lamports_per_day,
+        args.spend_ledger
+            .as_ref()
+            .map_or("in memory".to_string(), |path| path.display().to_string()),
+        args.balance_floor_lamports
+    );
+    eprintln!(
+        "ticks:    every {} s, priority fee {} micro-lamports per unit, hermes {}",
+        args.every_secs,
+        args.priority_fee_micro_lamports,
+        args.hermes_url
+            .as_deref()
+            .map_or(HERMES_PUBLIC_BASE.to_string(), endpoint_label)
+    );
 }
 
 /// `register-dex` signs and sends; `read-dex` only simulates. One JSON object on stdout.
