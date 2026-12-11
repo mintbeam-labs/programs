@@ -54,8 +54,10 @@ pub mod wall_clock;
 
 pub use boundary_fetch::{fetch_boundary_update, BoundaryUpdate, Refusal};
 pub use feed_id::FeedId;
-pub use hermes_client::{ApiKey, FetchError, HermesClient, HttpHermesClient};
-pub use hermes_response::{parse_hermes_response, HermesUpdate, ParsedPrice};
+pub use hermes_client::{ApiKey, FetchError, HermesClient, HttpHermesClient, LatestHermes};
+pub use hermes_response::{
+    parse_hermes_batch, parse_hermes_response, HermesBatch, HermesUpdate, ParsedPrice,
+};
 /// The receiver's `post_update` takes this type; re-exported so callers do not
 /// depend on `pythnet-sdk` directly.
 pub use pythnet_sdk::wire::v1::MerklePriceUpdate;
