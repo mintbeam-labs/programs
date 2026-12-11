@@ -21,7 +21,8 @@ use pyth_solana_receiver_sdk::price_update::PriceUpdateV2;
 use solana_keypair::Keypair;
 use solana_signer::Signer;
 
-/// The fewest lamports a plain System transfer can leave at a new address.
+/// The fewest lamports a plain System transfer can leave at a new address, at LiteSVM's
+/// default rent (329,600 at mainnet's rent in December 2026).
 const LEAST_TRANSFER: u64 = 890_880;
 
 /// The chain, the publisher (the chain's payer) and its two VAA addresses.

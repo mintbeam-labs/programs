@@ -1,7 +1,8 @@
 //! Where a publication writes its encoded VAA, read from what sits at the publisher's two
 //! seeded addresses. Only the publisher can create, allocate or assign an account there
 //! (each needs its key's signature as the base), but anybody can send lamports to any
-//! address, and a System transfer of 890,880 lamports leaves a live 0-byte account. So an
+//! address, and a System transfer of an empty account's rent-exempt minimum (329,600
+//! lamports on mainnet in December 2026) leaves a live 0-byte account. So an
 //! address holds a VAA only when Wormhole's receiver owns it, and one holding a stranger's
 //! lamports is taken over rather than closed: counting any account as a VAA let a transfer
 //! of under 0.001 SOL stop the publisher for good, the class of the pre-funded feed PDA
