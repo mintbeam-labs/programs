@@ -31,6 +31,29 @@ fn saved_group() -> VaaGroup {
     vaa_groups(&payloads, &due).unwrap().remove(0)
 }
 
+/// BTC/USD and ETH/USD signed apart: the next window's BTC with the saved open's ETH.
+fn split_groups() -> Vec<VaaGroup> {
+    let bodies = [
+        include_str!("../../tests/fixtures/pyth/btc_usd_1796591700.json"),
+        include_str!("../../tests/fixtures/pyth/eth_usd_1796591400.json"),
+    ];
+    let payloads: Vec<_> = bodies
+        .iter()
+        .map(|body| {
+            split_signed_payload(&crate::parse_hermes_response(body).unwrap().payload).unwrap()
+        })
+        .collect();
+    let due: Vec<DueMajor> = [ASSETS[0], ASSETS[2]]
+        .iter()
+        .map(|asset| DueMajor {
+            asset: *asset,
+            account: Pubkey::new_unique(),
+            stored_publish_time: None,
+        })
+        .collect();
+    vaa_groups(&payloads, &due).unwrap()
+}
+
 fn fake_cluster() -> FakeSolanaRpc {
     let rpc = FakeSolanaRpc::default();
     rpc.set_simulation(Simulation {
@@ -136,6 +159,10 @@ fn closes(tx: &solana_transaction::Transaction, address: &Pubkey) -> bool {
 }
 
 fn publish_with(rpc: &FakeSolanaRpc, publisher: &Keypair) -> PublishOutcome {
+    publish_these(rpc, publisher, &[saved_group()])
+}
+
+fn publish_these(rpc: &FakeSolanaRpc, publisher: &Keypair, groups: &[VaaGroup]) -> PublishOutcome {
     let sender = TransactionSender::new(rpc, &NoWait, publisher);
     let ctx = PublishContext {
         rpc,
@@ -143,7 +170,7 @@ fn publish_with(rpc: &FakeSolanaRpc, publisher: &Keypair) -> PublishOutcome {
         publisher,
         micro_lamports_per_unit: 0,
     };
-    publish_groups(&ctx, &[saved_group()])
+    publish_groups(&ctx, groups)
 }
 
 #[test]
@@ -283,6 +310,25 @@ fn another_programs_account_is_reported_and_the_other_address_used() {
     let sent = rpc.sent();
     assert!(sent[0].message.account_keys.contains(&b));
     assert!(sent.iter().all(|tx| !tx.message.account_keys.contains(&a)));
+}
+
+#[test]
+fn with_one_address_foreign_every_group_closes_its_predecessor_within_the_bound() {
+    let (rpc, publisher) = (fake_cluster(), Keypair::new());
+    let [a, b] = vaa_addresses(&publisher);
+    let owner = Pubkey::new_unique();
+    rpc.put(a, foreign_account(owner));
+    rpc.put(b, existing_vaa());
+    let groups = split_groups();
+    let outcome = publish_these(&rpc, &publisher, &groups);
+    assert_eq!((groups.len(), &outcome.error), (2, &None));
+    let lone_closes = rpc.sent().iter().filter(|tx| closes(tx, &b)).count();
+    assert_eq!(
+        (lone_closes, rpc.sent().len()),
+        (2, 6),
+        "a lone close before each group"
+    );
+    assert!(outcome.fees() <= crate::publish_tick::publication_bound(2, 0));
 }
 
 #[test]

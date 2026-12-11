@@ -57,13 +57,16 @@ impl From<String> for TickHalt {
     }
 }
 
-/// The most one publication of `due` majors can cost in fees: a lone close of a VAA left by
-/// an interruption, then at worst one VAA per major (when Hermes signed them apart), each in
-/// two transactions; every transaction with one signature and the largest budget.
+/// The most one publication of `due` majors can cost in fees: at worst one VAA per major
+/// (when Hermes signed them apart), each in two transactions after a lone close of the VAA
+/// before it, every transaction with one signature and the largest budget. Only the first
+/// group needs that close in the usual rotation (a VAA left by an interruption), but every
+/// group does when another program's account takes one of the two VAA addresses: the other
+/// address then holds each group's VAA in turn (`vaa_rotation`).
 ///
-/// Example: `publication_bound(3, 1_000) == 7 * (5_000 + 1_400)`.
+/// Example: `publication_bound(3, 1_000) == 9 * (5_000 + 1_400)`.
 pub fn publication_bound(due: usize, micro_lamports_per_unit: u64) -> u64 {
-    let transactions = 2 * due as u64 + 1;
+    let transactions = 3 * due as u64;
     let per_transaction =
         SIGNATURE_FEE_LAMPORTS + priority_lamports(MAX_COMPUTE_UNITS, micro_lamports_per_unit);
     transactions * per_transaction

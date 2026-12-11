@@ -273,8 +273,8 @@ fn a_hermes_failure_skips_the_tick() {
 
 #[test]
 fn the_cost_bound_covers_every_transaction_a_publication_may_send() {
-    assert_eq!(publication_bound(3, 1_000), 7 * (5_000 + 1_400));
-    assert_eq!(publication_bound(2, 0), 5 * 5_000);
+    assert_eq!(publication_bound(3, 1_000), 9 * (5_000 + 1_400));
+    assert_eq!(publication_bound(2, 0), 6 * 5_000);
 }
 
 /// Runs the publisher loop against `rpc` with the saved Hermes batch; returns its lines.
