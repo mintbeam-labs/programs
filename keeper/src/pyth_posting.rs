@@ -13,8 +13,8 @@ use solana_transaction::Transaction;
 
 use crate::instructions::pyth_receiver::{guardian_set_address, post_update_ix};
 use crate::instructions::wormhole::{
-    close_encoded_vaa_ix, create_encoded_vaa_ix, init_encoded_vaa_ix, verify_encoded_vaa_ix,
-    write_encoded_vaa_ix,
+    close_encoded_vaa_ix, create_encoded_vaa_ix, create_seeded_encoded_vaa_ix, init_encoded_vaa_ix,
+    seeded_encoded_vaa_address, verify_encoded_vaa_ix, write_encoded_vaa_ix,
 };
 
 /// Largest serialized transaction a cluster accepts.
@@ -35,6 +35,43 @@ pub struct PostingKeys {
 pub struct VaaAccounts {
     pub payer: Pubkey,
     pub encoded_vaa: Pubkey,
+    pub creation: VaaCreation,
+    pub closing: VaaClosing,
+}
+
+/// When the posting closes an encoded VAA (the close refunds its rent to the payer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaaClosing {
+    /// Its own, after the posts (the rounds).
+    Last,
+    /// Not its own: the previous posting's, if any, at the start of the first transaction.
+    /// The mainnet publisher's two posts fill the second transaction (1,204 of 1,232
+    /// bytes), so closing last would cost a third transaction and signature each time.
+    Previous(Option<Pubkey>),
+}
+
+/// How the encoded VAA account comes to exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaaCreation {
+    /// `create_account` at a key that signs the first transaction too (the rounds).
+    SignedKey,
+    /// `create_account_with_seed` from the payer and this seed: the payer alone signs (the
+    /// mainnet publisher, one 5,000-lamport signature less per publication).
+    PayerSeed(&'static str),
+}
+
+impl VaaAccounts {
+    /// The payer's encoded VAA at the address derived from `seed`, closing `previous` first.
+    ///
+    /// Example: `VaaAccounts::seeded_after(publisher.pubkey(), "vaa-a", Some(vaa_b))`.
+    pub fn seeded_after(payer: Pubkey, seed: &'static str, previous: Option<Pubkey>) -> Self {
+        VaaAccounts {
+            payer,
+            encoded_vaa: seeded_encoded_vaa_address(&payer, seed),
+            creation: VaaCreation::PayerSeed(seed),
+            closing: VaaClosing::Previous(previous),
+        }
+    }
 }
 
 /// Instructions of the two transactions. The first is signed by the encoded VAA key,
@@ -72,6 +109,8 @@ pub fn posting_transactions(
     let accounts = VaaAccounts {
         payer: keys.payer,
         encoded_vaa: keys.encoded_vaa,
+        creation: VaaCreation::SignedKey,
+        closing: VaaClosing::Last,
     };
     let post = post_update_ix(&keys.payer, &keys.encoded_vaa, &keys.price_update, update);
     let transactions = vaa_postings(&accounts, vaa, vaa_rent, &[post], &[])?;
@@ -84,10 +123,11 @@ pub fn posting_transactions(
     }
 }
 
-/// Transactions that verify `vaa` once, run `posts` (each reading the verified encoded
-/// VAA) and close it in the last one. The first transaction is also signed by the encoded
-/// VAA key. `carried` are instructions the sender adds to every transaction (a compute
-/// budget): counted in each size here, not returned.
+/// Transactions that verify `vaa` once and run `posts` (each reading the verified encoded
+/// VAA), closing an encoded VAA as `accounts.closing` says. The first transaction is also
+/// signed by the encoded VAA key when it is created as [`VaaCreation::SignedKey`].
+/// `carried` are instructions the sender adds to every transaction (a compute budget):
+/// counted in each size here, not returned.
 ///
 /// Example: `vaa_postings(&accounts, &vaa, rent, &[btc, eth], &budget)?.len() >= 2`.
 pub fn vaa_postings(
@@ -99,7 +139,9 @@ pub fn vaa_postings(
 ) -> Result<Vec<Vec<Instruction>>, String> {
     let (first, tail) = verify_split(accounts, vaa, vaa_rent, carried)?;
     let mut steps = posts.to_vec();
-    steps.push(close_encoded_vaa_ix(&accounts.payer, &accounts.encoded_vaa));
+    if accounts.closing == VaaClosing::Last {
+        steps.push(close_encoded_vaa_ix(&accounts.payer, &accounts.encoded_vaa));
+    }
     let mut transactions = vec![first];
     transactions.extend(packed(tail, &steps, &accounts.payer, carried));
     checked(&transactions, &accounts.payer, carried)?;
@@ -137,11 +179,21 @@ fn first_instructions(
     verify_with: Option<Pubkey>,
 ) -> Vec<Instruction> {
     let (payer, encoded) = (&accounts.payer, &accounts.encoded_vaa);
-    let mut instructions = vec![
-        create_encoded_vaa_ix(payer, encoded, vaa.len(), vaa_rent),
+    let create = match accounts.creation {
+        VaaCreation::SignedKey => create_encoded_vaa_ix(payer, encoded, vaa.len(), vaa_rent),
+        VaaCreation::PayerSeed(seed) => {
+            create_seeded_encoded_vaa_ix(payer, seed, vaa.len(), vaa_rent)
+        }
+    };
+    let mut instructions = match accounts.closing {
+        VaaClosing::Previous(Some(previous)) => vec![close_encoded_vaa_ix(payer, &previous)],
+        _ => Vec::new(),
+    };
+    instructions.extend([
+        create,
         init_encoded_vaa_ix(payer, encoded),
         write_encoded_vaa_ix(payer, encoded, 0, &vaa[..written]),
-    ];
+    ]);
     instructions.extend(verify_with.map(|set| verify_encoded_vaa_ix(payer, encoded, &set)));
     instructions
 }
@@ -274,6 +326,8 @@ mod tests {
         VaaAccounts {
             payer: keys.payer,
             encoded_vaa: keys.encoded_vaa,
+            creation: VaaCreation::SignedKey,
+            closing: VaaClosing::Last,
         }
     }
 
@@ -335,5 +389,24 @@ mod tests {
             );
             assert!(!transaction.contains(&budget[0]));
         }
+    }
+
+    #[test]
+    fn a_deferred_close_retires_the_previous_vaa_first_and_leaves_its_own_open() {
+        let keys = keys();
+        let previous = Pubkey::new_unique();
+        let accounts = VaaAccounts::seeded_after(keys.payer, "vaa-a", Some(previous));
+        let transactions =
+            vaa_postings(&accounts, &vaa(292), 1, &[post(&keys), post(&keys)], &[]).unwrap();
+        let closes = |encoded: &Pubkey| close_encoded_vaa_ix(&keys.payer, encoded);
+        assert_eq!(transactions[0][0], closes(&previous));
+        let all: Vec<&Instruction> = transactions.iter().flatten().collect();
+        assert!(!all.contains(&&closes(&accounts.encoded_vaa)));
+        let first = VaaAccounts::seeded_after(keys.payer, "vaa-a", None);
+        let opening = vaa_postings(&first, &vaa(292), 1, &[post(&keys)], &[]).unwrap();
+        assert_eq!(
+            opening[0][1],
+            init_encoded_vaa_ix(&keys.payer, &first.encoded_vaa)
+        );
     }
 }

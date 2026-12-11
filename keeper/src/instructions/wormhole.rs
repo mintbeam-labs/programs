@@ -44,6 +44,37 @@ pub fn create_encoded_vaa_ix(
     )
 }
 
+/// The encoded-VAA address `create_seeded_encoded_vaa_ix` creates for `payer` and `seed`.
+///
+/// Example: `seeded_encoded_vaa_address(&publisher.pubkey(), "pyth-publish")`.
+pub fn seeded_encoded_vaa_address(payer: &Pubkey, seed: &str) -> Pubkey {
+    Pubkey::create_with_seed(payer, seed, &WORMHOLE_RECEIVER_ID)
+        .unwrap_or_else(|e| panic!("seed '{seed}': {e}, expected at most 32 bytes"))
+}
+
+/// System `create_account_with_seed` for an encoded-VAA account at an address derived from
+/// `payer` and `seed`: only the payer signs, which saves the 5,000-lamport signature of a
+/// fresh key on every posting. Wormhole's `init_encoded_vaa` does not need the account's
+/// signature (its IDL marks `encodedVaa` as a non-signer).
+///
+/// Example: `create_seeded_encoded_vaa_ix(&payer, "pyth-publish", 292, rent)`.
+pub fn create_seeded_encoded_vaa_ix(
+    payer: &Pubkey,
+    seed: &str,
+    vaa_len: usize,
+    lamports: u64,
+) -> Instruction {
+    solana_system_interface::instruction::create_account_with_seed(
+        payer,
+        &seeded_encoded_vaa_address(payer, seed),
+        payer,
+        seed,
+        lamports,
+        encoded_vaa_space(vaa_len) as u64,
+        &WORMHOLE_RECEIVER_ID,
+    )
+}
+
 /// Mark the new account as a draft VAA written by `write_authority`.
 ///
 /// Example: `init_encoded_vaa_ix(&payer, &draft.pubkey())`.
@@ -124,5 +155,22 @@ mod tests {
     fn write_data_is_discriminator_index_and_prefixed_bytes() {
         let ix = write_encoded_vaa_ix(&Pubkey::new_unique(), &Pubkey::new_unique(), 7, &[1, 2]);
         assert_eq!(&ix.data[8..], &[7, 0, 0, 0, 2, 0, 0, 0, 1, 2]);
+    }
+
+    #[test]
+    fn the_seeded_creation_is_signed_by_the_payer_alone() {
+        let payer = Pubkey::new_unique();
+        let ix = create_seeded_encoded_vaa_ix(&payer, "pyth-publish", 292, 1);
+        let signers: Vec<Pubkey> = ix
+            .accounts
+            .iter()
+            .filter(|m| m.is_signer)
+            .map(|m| m.pubkey)
+            .collect();
+        assert_eq!(signers, [payer]);
+        let created = seeded_encoded_vaa_address(&payer, "pyth-publish");
+        assert_eq!(ix.accounts[1].pubkey, created);
+        assert!(ix.accounts[1].is_writable);
+        assert_ne!(created, seeded_encoded_vaa_address(&payer, "other"));
     }
 }
