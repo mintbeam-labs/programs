@@ -41,6 +41,7 @@ pub mod open_control;
 pub mod open_gate;
 pub mod open_ledger;
 pub mod posting_keys;
+pub mod price_publisher;
 pub mod publish_plan;
 pub mod pyth_posting;
 pub mod round_executor;
